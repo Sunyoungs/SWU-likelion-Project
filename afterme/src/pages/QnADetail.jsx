@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import Button from '../components/Button';
 import QnAStatus from '../components/QnAStatus';
 import AttachmentItem from '../components/AttachmentItem';
@@ -16,9 +16,9 @@ import {
   createReply,
   updateReply,
   formatRelativeTime,
+  openAttachment,
   topicLabel,
   ROLE_LABEL,
-  REPLY_EDIT_SUPPORTED,
 } from '../api/questions';
 import LoadState from '../components/LoadState';
 import { useApi } from '../hooks/useApi';
@@ -84,23 +84,39 @@ function QnADetailView({ me, questions, detail, loading, error, onRetry, onChang
   const [editText, setEditText] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(null);
+  const [fileError, setFileError] = useState(null);
+  // 질문 등록·수정 화면에서 첨부 일부를 처리하지 못했을 때 넘겨주는 안내
+  const notice = useLocation().state?.notice ?? null;
+
+  const open = async (file) => {
+    setFileError(null);
+    try {
+      await openAttachment(file);
+    } catch (err) {
+      // 다시 로그인해야 하는 경우는 공통 로그인 안내 모달이 뜨므로 따로 문구를 띄우지 않는다
+      const message = submitErrorMessage(err);
+      setFileError(message && `'${file.name}' 파일을 열지 못했어요. 잠시 후 다시 시도해 주세요.`);
+    }
+  };
 
   const answers = detail?.answers ?? [];
   const latestAnswer = answers[answers.length - 1];
   const canSubmit = answer.trim().length > 0 && !submitting;
   const canSaveEdit = editText.trim().length > 0 && !submitting;
 
-  const run = async (request) => {
+  // request: 다듬은 답변 내용을 받아 서버에 보내는 함수. messages: 오류 종류별 안내 문구
+  const submit = async (request, messages) => {
+    if (!canSubmit) return;
     setSubmitting(true);
     setSubmitError(null);
     try {
-      await request();
+      await request(answer.trim());
+      setAnswer('');
+      setEditingAnswer(false);
       onChanged();
     } catch (err) {
       // 실패해도 쓴 답변은 그대로 두고, 버튼 위에 안내만 띄운다
-      setSubmitError(
-        submitErrorMessage(err, { conflict: '그 사이 질문이 수정됐어요. 새로고침한 뒤 다시 등록해 주세요.' }),
-      );
+      setSubmitError(submitErrorMessage(err, messages));
     } finally {
       setSubmitting(false);
     }
@@ -145,7 +161,21 @@ function QnADetailView({ me, questions, detail, loading, error, onRetry, onChang
           />
         );
       }
-    } else if (editingId !== null) {
+    } else if (!detail.answer) {
+      footer = (
+        <Button
+          text="답변 등록"
+          variant={canSubmit ? 'primary' : 'deactivate'}
+          className={styles.footerButton}
+          onClick={() =>
+            // 답변 등록은 질문 버전(revision)을 함께 보낸다. 그 사이 질문이 수정됐으면 서버가 거절한다.
+            submit((content) => createReply(projectId, threadId, content, detail.revision), {
+              conflict: '그 사이 질문이 수정됐어요. 새로고침한 뒤 다시 등록해 주세요.',
+            })
+          }
+        />
+      );
+    } else if (editingAnswer) {
       footer = (
         <div className={styles.footerGroup}>
           <Button text="취소" variant="white" className={styles.footerButton} onClick={cancelEditAnswer} />
@@ -168,10 +198,18 @@ function QnADetailView({ me, questions, detail, loading, error, onRetry, onChang
             text="답변 등록"
             variant={canSubmit ? 'primary' : 'deactivate'}
             className={styles.footerButton}
-            onClick={submitAnswer}
+            onClick={() =>
+              submit((content) => updateReply(projectId, threadId, detail.answer.replyId, content), {
+                forbidden: '본인이 작성한 답변만 수정할 수 있어요.',
+                notFound: '답변을 찾을 수 없어요. 새로고침한 뒤 다시 확인해 주세요.',
+              })
+            }
           />
         </div>
       );
+    } else {
+      // 답변을 쓴 전임자 본인만 수정할 수 있다. 다른 전임자가 누르면 서버가 403을 주고 안내가 뜬다.
+      footer = <Button text="답변 수정" variant="white" className={styles.footerButton} onClick={startEditAnswer} />;
     }
   }
 
@@ -231,6 +269,12 @@ function QnADetailView({ me, questions, detail, loading, error, onRetry, onChang
                     <p className={styles.meta}>관련 항목 · {topicLabel(detail)}</p>
                   </div>
 
+                  {notice && (
+                    <p className={styles.fileError} role="status">
+                      {notice}
+                    </p>
+                  )}
+
                   <div className={styles.thread}>
                     {/* 질문자가 참조한 인수인계서 원문 (서버가 주지 않으면 숨긴다) */}
                     {detail.document && (
@@ -245,9 +289,14 @@ function QnADetailView({ me, questions, detail, loading, error, onRetry, onChang
                       {detail.attachments?.length > 0 && (
                         <div className={styles.attachments}>
                           {detail.attachments.map((file) => (
-                            <AttachmentItem key={file.id} name={file.name} size={file.size} href={file.url} />
+                            <AttachmentItem key={file.id} name={file.name} size={file.size} onOpen={file.url ? () => open(file) : undefined} />
                           ))}
                         </div>
+                      )}
+                      {fileError && (
+                        <p className={styles.fileError} role="alert">
+                          {fileError}
+                        </p>
                       )}
                     </ThreadMessage>
 
