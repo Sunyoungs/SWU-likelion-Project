@@ -142,7 +142,7 @@ const qnaNow = Date.now();
 const iso = (ms) => new Date(ms).toISOString();
 let nextReplyId = 1;
 const mockAnswer = (topicId, ms) => ({
-  replyId: topicId,
+  replyId: nextReplyId++,
   authorId: mockUserId,
   authorName: mockPredecessorName,
   content: '답변 예시',

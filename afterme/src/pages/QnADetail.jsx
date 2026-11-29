@@ -101,21 +101,20 @@ function QnADetailView({ me, questions, detail, loading, error, onRetry, onChang
 
   const answers = detail?.answers ?? [];
   const latestAnswer = answers[answers.length - 1];
+  // 수정은 가장 최근 답변만, 그 답변을 쓴 전임자 본인만 할 수 있다 (답변 authorId = 내 회원 id)
+  const canEditLatest = Boolean(latestAnswer) && latestAnswer.authorId === me.userId;
   const canSubmit = answer.trim().length > 0 && !submitting;
   const canSaveEdit = editText.trim().length > 0 && !submitting;
 
-  // request: 다듬은 답변 내용을 받아 서버에 보내는 함수. messages: 오류 종류별 안내 문구
-  const submit = async (request, messages) => {
-    if (!canSubmit) return;
+  // request: 서버에 보내는 함수. messages: 오류 종류별 안내 문구
+  // 실패해도 쓴 내용은 그대로 두고, 버튼 위에 안내만 띄운다
+  const run = async (request, messages) => {
     setSubmitting(true);
     setSubmitError(null);
     try {
-      await request(answer.trim());
-      setAnswer('');
-      setEditingAnswer(false);
+      await request();
       onChanged();
     } catch (err) {
-      // 실패해도 쓴 답변은 그대로 두고, 버튼 위에 안내만 띄운다
       setSubmitError(submitErrorMessage(err, messages));
     } finally {
       setSubmitting(false);
@@ -125,26 +124,39 @@ function QnADetailView({ me, questions, detail, loading, error, onRetry, onChang
   // 답변 등록은 질문 버전(revision)을 함께 보낸다. 그 사이 질문이 수정됐으면 서버가 거절한다.
   const submitAnswer = () => {
     if (!canSubmit) return;
-    run(async () => {
-      await createReply(projectId, threadId, answer.trim(), detail.revision);
-      setAnswer('');
-    });
+    run(
+      async () => {
+        await createReply(projectId, threadId, answer.trim(), detail.revision);
+        setAnswer('');
+      },
+      { conflict: '그 사이 질문이 수정됐어요. 새로고침한 뒤 다시 등록해 주세요.' },
+    );
   };
 
   const saveEdit = () => {
     if (!canSaveEdit) return;
-    run(async () => {
-      await updateReply(projectId, threadId, editingId, editText.trim());
-      setEditingId(null);
-    });
+    run(
+      async () => {
+        await updateReply(projectId, threadId, editingId, editText.trim());
+        setEditingId(null);
+      },
+      {
+        forbidden: '본인이 작성한 답변만 수정할 수 있어요.',
+        notFound: '답변을 찾을 수 없어요. 새로고침한 뒤 다시 확인해 주세요.',
+      },
+    );
   };
 
   const startEditAnswer = () => {
+    setSubmitError(null);
     setEditText(latestAnswer.content);
     setEditingId(latestAnswer.replyId);
   };
 
-  const cancelEditAnswer = () => setEditingId(null);
+  const cancelEditAnswer = () => {
+    setSubmitError(null);
+    setEditingId(null);
+  };
 
   // 하단 버튼: 역할과 질문 상태에 따라 바뀐다
   let footer = null;
@@ -161,21 +173,7 @@ function QnADetailView({ me, questions, detail, loading, error, onRetry, onChang
           />
         );
       }
-    } else if (!detail.answer) {
-      footer = (
-        <Button
-          text="답변 등록"
-          variant={canSubmit ? 'primary' : 'deactivate'}
-          className={styles.footerButton}
-          onClick={() =>
-            // 답변 등록은 질문 버전(revision)을 함께 보낸다. 그 사이 질문이 수정됐으면 서버가 거절한다.
-            submit((content) => createReply(projectId, threadId, content, detail.revision), {
-              conflict: '그 사이 질문이 수정됐어요. 새로고침한 뒤 다시 등록해 주세요.',
-            })
-          }
-        />
-      );
-    } else if (editingAnswer) {
+    } else if (editingId !== null) {
       footer = (
         <div className={styles.footerGroup}>
           <Button text="취소" variant="white" className={styles.footerButton} onClick={cancelEditAnswer} />
@@ -188,28 +186,20 @@ function QnADetailView({ me, questions, detail, loading, error, onRetry, onChang
         </div>
       );
     } else {
-      // 전임자: 답변이 있어도 추가 답변을 달 수 있다. 수정은 가장 최근 답변만
+      // 전임자: 답변이 있어도 추가 답변을 달 수 있다
       footer = (
         <div className={styles.footerGroup}>
-          {latestAnswer && REPLY_EDIT_SUPPORTED && (
+          {canEditLatest && (
             <Button text="답변 수정" variant="white" className={styles.footerButton} onClick={startEditAnswer} />
           )}
           <Button
             text="답변 등록"
             variant={canSubmit ? 'primary' : 'deactivate'}
             className={styles.footerButton}
-            onClick={() =>
-              submit((content) => updateReply(projectId, threadId, detail.answer.replyId, content), {
-                forbidden: '본인이 작성한 답변만 수정할 수 있어요.',
-                notFound: '답변을 찾을 수 없어요. 새로고침한 뒤 다시 확인해 주세요.',
-              })
-            }
+            onClick={submitAnswer}
           />
         </div>
       );
-    } else if (detail.answer.authorId === me.userId) {
-      // 답변을 쓴 전임자 본인만 수정할 수 있다 (답변 authorId = 내 회원 id)
-      footer = <Button text="답변 수정" variant="white" className={styles.footerButton} onClick={startEditAnswer} />;
     }
   }
 

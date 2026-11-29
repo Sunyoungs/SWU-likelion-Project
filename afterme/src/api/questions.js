@@ -99,19 +99,15 @@ const normalizeAttachment = (a) => ({
 });
 
 // 답변: { replyId, authorId, authorName, content, questionRevision, questionContent, createdAt }
-// 서버는 답변을 여러 개 받을 수 있지만 화면은 답변 하나만 보여 준다 → 가장 최근 답변
-const normalizeAnswer = (replies, names = {}) => {
-  const latest = replies[replies.length - 1];
-  if (!latest) return null;
-  return {
-    replyId: latest.replyId, // 답변 수정 요청에 쓴다
-    authorId: latest.authorId,
-    authorName: latest.authorName ?? names.predecessor ?? '',
-    content: latest.content,
-    createdAt: latest.createdAt,
-    reflection: latest.reflection ?? null, // 인수인계서 반영 안내. 서버에 없음
-  };
-};
+// 한 질문에 답변이 여러 개 달릴 수 있다. 서버가 등록순으로 준다.
+const normalizeAnswer = (reply, names = {}) => ({
+  replyId: reply.replyId, // 답변 수정 요청에 쓴다
+  authorId: reply.authorId, // 내 회원 id와 비교해 본인 답변에만 수정 버튼을 보여 준다
+  authorName: reply.authorName ?? names.predecessor ?? '',
+  content: reply.content,
+  createdAt: reply.createdAt,
+  reflection: reply.reflection ?? null, // 인수인계서 반영 안내. 서버에 없음
+});
 
 const sortQuestions = (list, sort) =>
   [...list].sort((a, b) =>
@@ -171,7 +167,7 @@ export async function getQuestionList(projectId, { sort = 'latest' } = {}) {
 // 반환: { threadId, status, title, content, topicId, topicOrder, topicName, authorName, createdAt, revision,
 //        attachments: [{ id, name, size, contentType, url }],
 //        document: { topicId, topicName, excerpt } | null,        // 질문한 인수인계서 원문
-//        answers: [{ replyId, authorName, content, createdAt, reflection: { version, topicId, topicName } | null }] } // 등록순
+//        answers: [{ replyId, authorId, authorName, content, createdAt, reflection: { version, topicId, topicName } | null }] } // 등록순
 export async function getQuestionDetail(projectId, threadId) {
   if (USE_MOCK) {
     const question = findQuestion(threadId);
@@ -194,7 +190,7 @@ export async function getQuestionDetail(projectId, threadId) {
     attachments: (raw.attachments ?? []).map(normalizeAttachment),
     // 질문한 섹션의 인수인계서 원문. 서버가 주지 않으면 원문 영역을 숨긴다.
     document: raw.sectionContent ? { topicId, topicOrder, topicName, excerpt: raw.sectionContent } : null,
-    answer: normalizeAnswer(raw.replies ?? [], names),
+    answers: (raw.replies ?? []).map((reply) => normalizeAnswer(reply, names)),
   };
 }
 
@@ -346,8 +342,9 @@ export async function createReply(projectId, threadId, content, questionRevision
 export async function updateReply(projectId, threadId, replyId, content) {
   if (USE_MOCK) {
     const question = findQuestion(threadId);
-    if (!question?.answer) return notFound();
-    question.answer = { ...question.answer, content };
+    const reply = question?.answers.find((a) => a.replyId === replyId);
+    if (!reply) return notFound();
+    question.answers = question.answers.map((a) => (a.replyId === replyId ? { ...a, content } : a));
     return mockResponse(null);
   }
   await axiosClient.patch(
