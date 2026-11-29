@@ -171,7 +171,7 @@ export async function getQuestionList(projectId, { sort = 'latest' } = {}) {
 // 반환: { threadId, status, title, content, topicId, topicOrder, topicName, authorName, createdAt, revision,
 //        attachments: [{ id, name, size, contentType, url }],
 //        document: { topicId, topicName, excerpt } | null,        // 질문한 인수인계서 원문
-//        answer: { authorName, content, createdAt, reflection: { version, topicId, topicName } | null } | null }
+//        answers: [{ replyId, authorName, content, createdAt, reflection: { version, topicId, topicName } | null }] } // 등록순
 export async function getQuestionDetail(projectId, threadId) {
   if (USE_MOCK) {
     const question = findQuestion(threadId);
@@ -268,7 +268,7 @@ export async function createQuestion(projectId, { topicId, title, content, files
       authorName: mockSuccessorName,
       createdAt: new Date().toISOString(),
       attachments: toMockAttachments(files),
-      answer: null,
+      answers: [],
     });
     return { threadId, failedFiles: [] };
   }
@@ -320,14 +320,14 @@ export async function updateQuestion(
 
 // ---------- 답변 (전임자) ----------
 
-// 질문에 답변 등록 → 서버가 질문을 해결됨으로 바꾼다
+// 질문에 답변 등록 (이미 답변이 있어도 추가로 달 수 있다) → 서버가 질문을 해결됨으로 바꾼다
 // POST /handovers/{projectId}/questions/{threadId}/replies
 // 요청: { questionRevision, content } (questionRevision: 답변하는 질문의 버전. 그 사이 질문이 수정됐으면 409)
 export async function createReply(projectId, threadId, content, questionRevision) {
   if (USE_MOCK) {
     const question = findQuestion(threadId);
     if (!question) return notFound();
-    question.answer = { ...createMockAnswer(question.topicId, Date.now()), content };
+    question.answers = [...question.answers, { ...createMockAnswer(question.topicId, Date.now()), content }];
     question.status = 'resolved';
     return null;
   }
