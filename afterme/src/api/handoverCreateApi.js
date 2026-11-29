@@ -6,10 +6,9 @@ import axiosClient from './axiosClient';
  *   endpoint는 모두 명세서의 상대 경로예요. (axiosClient.baseURL이 `/api`로 끝나야 해요)
  */
 
-/* TODO(BE): 후임자 등록 요청 형태
-   'batch'  → POST /invitations { successors: [{ name, email }] } 한 번
-   'single' → POST /invitations { name, email } 를 후임자마다 한 번씩 */
-const INVITATION_MODE = 'batch';
+/* AI 추가 질문(follow-up-jobs)은 백엔드에서 아직 호출할 수 없어요.
+   API가 열리면 true로 바꾸세요. */
+export const FOLLOW_UP_ENABLED = false;
 
 /* AI job 폴링: 1초 간격, 최대 90회 */
 const JOB_POLL_MS = 1000;
@@ -44,7 +43,9 @@ const toApiError = (err) => {
   if (!status) return err;
   const raw = err?.response?.data ?? err?.data;
   const body = raw && typeof raw === 'object' ? raw : {};
-  return new ApiError(status, body.message ?? err.message, { code: body.code, errors: body.errors });
+  const apiErr = new ApiError(status, body.message ?? err.message, { code: body.code, errors: body.errors });
+  apiErr.url = err?.config?.url;
+  return apiErr;
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -64,7 +65,9 @@ const isDone = (s) => ['SUCCEEDED', 'SUCCESS', 'COMPLETED', 'DONE'].includes(upp
 const isFail = (s) => ['FAILED', 'FAILURE', 'ERROR', 'CANCELED', 'CANCELLED'].includes(upper(s));
 
 /* 인터뷰 질문 하나를 화면에서 쓰는 모양으로 정리.
-   화면은 q.id 를 key/답변 저장소로 쓰기 때문에, 업무(세션)가 여러 개여도 겹치지 않게 sessionId를 붙여요. */
+   화면은 q.id 를 key/답변 저장소로 쓰기 때문에, 업무(세션)가 여러 개여도 겹치지 않게 sessionId를 붙여요.
+   서버 질문 필드: questionId, type, topic, content, parentQuestionId, sequence, required,
+                  answer(null | { answerId, revisionNo, content, updatedAt }) */
 const normalizeQuestion = (raw, sessionId, fallbackFollowUpOf) => {
   const src = raw ?? {};
   const questionId = src.questionId ?? src.id;
@@ -80,12 +83,13 @@ const normalizeQuestion = (raw, sessionId, fallbackFollowUpOf) => {
     id: `${sid}:${questionId}`,
     questionId,
     sessionId: sid,
-    text: asText(src.text ?? src.content ?? src.question),
-    savedAnswer: asText(src.savedAnswer ?? src.answer),
-    // 서버가 추가 질문의 부모를 내려주면 사용 (TODO(BE): 필드명 확인)
+    text: asText(src.content ?? src.text ?? src.question),
+    savedAnswer: asText(src.answer ?? src.savedAnswer),
+    revisionNo: src.answer?.revisionNo ?? null,
+    topic: src.topic ?? '',
+    required: src.required ?? true,
     parentQuestionId: rawParentId,
     followUpOf,
-    followUpIndex: src.followUpIndex ?? src.sequence ?? undefined,
   };
 };
 
@@ -100,25 +104,7 @@ const normalizeSession = (raw, taskId) => {
   };
 };
 
-/* AI 초안 응답 → HandoverDraft의 values 키 구조로 매핑 (TODO(BE): 초안 응답 필드명 확인) */
-const normalizeDraft = (raw) => {
-  const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
-  const src = isObj(raw?.content) ? raw.content : isObj(raw?.sections) ? raw.sections : raw;
 
-  if (!isObj(src)) return {};
-
-  const keys = [
-    'taskNames', 'cycle', 'importance', 'overview',
-    'summary', 'deadlines', 'tools',
-    'exTypes', 'exProcedure', 'exTargets',
-    'contactNames', 'contactRoles', 'contactInfos',
-  ];
-  const mapped = {};
-  keys.forEach((k) => {
-    if (src[k] !== undefined && src[k] !== null) mapped[k] = src[k];
-  });
-  return mapped;
-};
 
 const codeOf = (res) =>
   typeof res === 'string'
@@ -127,7 +113,6 @@ const codeOf = (res) =>
 
 /* accessToken 인자는 호환을 위해 남겨 뒀어요.
    Authorization 헤더는 axiosClient(인터셉터)가 붙이도록 맡겨요.
-   여기서 직접 붙이면 토큰 갱신(refresh) 후에도 예전 토큰으로 덮어써서 401이 날 수 있어요.
    (axiosClient가 토큰을 붙이지 않는 구조라면 아래 opts에 헤더를 다시 추가하세요.) */
 // eslint-disable-next-line no-unused-vars
 export function createHandoverApi(_accessToken) {
@@ -143,8 +128,7 @@ export function createHandoverApi(_accessToken) {
 
   /* AI 작업(추가 질문/초안 생성 등)은 비동기 job일 수 있어서, jobId가 오면 완료될 때까지 폴링해요.
      GET /handovers/{projectId}/ai-jobs/{jobId}
-     TODO(BE): status 값(SUCCEEDED/COMPLETED/FAILED 등)과 결과 필드(result) 이름 확인
-     idFallback: 응답에 jobId가 없을 때 id를 jobId로 볼지 (세션 응답처럼 id가 다른 뜻이면 false) */
+     idFallback: 응답에 jobId가 없을 때 id를 jobId로 볼지 */
   const waitForJob = async (projectId, first, { idFallback = true } = {}) => {
     const jobId = first?.jobId ?? (idFallback ? first?.id : undefined);
 
@@ -177,7 +161,6 @@ export function createHandoverApi(_accessToken) {
         const retried = await call(() =>
           axiosClient.post(`/handovers/${projectId}/ai-jobs/${stuck.jobId}/retries`, null, opts())
         );
-        // 재시도 응답의 status는 이전(FAILED) 값일 수 있어서 jobId만 쓰고 다시 폴링해요.
         first = { jobId: retried?.jobId ?? retried?.id ?? stuck.jobId };
       } catch {
         first = undefined; // 재시도 불가(404/409 등)면 새 job으로 요청
@@ -197,12 +180,11 @@ export function createHandoverApi(_accessToken) {
     /* POST /handovers → 프로젝트 생성 */
     createProject: ({ organizationId, title, roleName, deadline, predecessorMemberIds }) =>
       call(() =>
-        axiosClient.post(
-          '/handovers',
-          { organizationId, title, roleName, deadline, predecessorMemberIds }, // TODO(BE): 필드명 확인
-          opts()
-        )
+        axiosClient.post('/handovers', { organizationId, title, roleName, deadline, predecessorMemberIds }, opts())
       ),
+
+    /* GET /handovers/{projectId} → 프로젝트 상세 (resourceVersion 확인용) */
+    getProject: (projectId) => call(() => axiosClient.get(`/handovers/${projectId}`, opts())),
 
     /* GET /handovers/{projectId}/tasks → 업무 목록 조회 */
     getTasks: async (projectId) => {
@@ -210,58 +192,55 @@ export function createHandoverApi(_accessToken) {
       return asList(res?.tasks ?? res);
     },
 
-    /* POST /handovers/{projectId}/tasks → 업무 등록 (본문은 HandoverCreate의 buildTaskBody 참고) */
+    /* POST /handovers/{projectId}/tasks → 업무 등록 (title 필수, importance/frequency는 명세서 기준) */
     createTask: (projectId, body) =>
-      call(() => axiosClient.post(`/handovers/${projectId}/tasks`, body, opts())), // TODO(BE): 필드명 확인
+      call(() => axiosClient.post(`/handovers/${projectId}/tasks`, body, opts())),
 
-    /* POST /handovers/{projectId}/tasks/{taskId}/attachments → multipart 업로드
-       Content-Type은 직접 지정하지 않아요. (브라우저가 boundary를 포함해 자동으로 붙여야 서버가 파싱할 수 있어요) */
+    /* PATCH /handovers/{projectId}/tasks/{taskId} → overview, details (문자열) */
+    updateTask: (projectId, taskId, { overview, details }) =>
+      call(() =>
+        axiosClient.patch(`/handovers/${projectId}/tasks/${taskId}`, { overview, details }, opts())
+      ),
+
+    /* POST /handovers/{projectId}/tasks/{taskId}/attachments → multipart 업로드 (file 파트, 한 파일씩)
+       Content-Type은 직접 지정하지 않아요. (브라우저가 boundary를 포함해 자동으로 붙여야 해요) */
     uploadAttachment: (projectId, taskId, file) => {
       const form = new FormData();
-      form.append('file', file); // TODO(BE): 파트 이름이 'file'인지 확인
+      form.append('file', file);
       return call(() =>
         axiosClient.post(`/handovers/${projectId}/tasks/${taskId}/attachments`, form, opts())
       );
     },
 
-    /* POST /handovers/{projectId}/tasks/{taskId}/interviews → 인터뷰 시작(AI 질문 받기) */
+    /* POST /handovers/{projectId}/tasks/{taskId}/interviews → 인터뷰 시작
+       본문 없이 호출, 질문을 동기로 반환 (신규 201 / 기존 세션 200) */
     startInterview: async (projectId, taskId) => {
-      let res = await call(() =>
+      const res = await call(() =>
         axiosClient.post(`/handovers/${projectId}/tasks/${taskId}/interviews`, null, opts())
       );
-      const hasQuestions = (r) => asList(r?.questions ?? r?.items).length > 0;
-
-      // 질문이 아직 없는 경우: (job이면 완료까지 기다렸다가) 세션을 조회해서 질문을 받아요.
-      if (res && !hasQuestions(res)) {
-        let job = null;
-        if (res.jobId) job = await waitForJob(projectId, res, { idFallback: false });
-        const sessionId =
-          res.sessionId ?? job?.result?.sessionId ?? job?.sessionId ?? (res.jobId ? null : res.id);
-        if (sessionId) {
-          res = await call(() => axiosClient.get(`/handovers/${projectId}/interviews/${sessionId}`, opts()));
-        }
-      }
       return normalizeSession(res, taskId);
     },
 
-    /* PUT /handovers/{projectId}/interviews/{sessionId}/questions/{questionId}/answer → 원본 답변 저장 */
+    /* PUT /handovers/{projectId}/interviews/{sessionId}/questions/{questionId}/answer
+       본문: { content } (최대 10,000자). expectedRevisionNo는 선택이라 보내지 않아요. */
     saveAnswer: (projectId, q, content) =>
       call(() =>
         axiosClient.put(
           `/handovers/${projectId}/interviews/${q.sessionId}/questions/${q.questionId}/answer`,
-          { content }, // TODO(BE): 필드명(content/answer) 확인
+          { content },
           opts()
         )
       ),
 
     /* POST /handovers/{projectId}/interviews/{sessionId}/follow-up-jobs → AI 추가 질문
-       반환: 해당 질문에 달린 추가 질문 배열 (화면이 새로 생긴 것만 골라 붙여요) */
+       TODO(BE): 아직 호출 불가. 요청 본문/결과 구조가 확정되면 맞춰 주세요.
+       반환: 해당 질문에 달린 추가 질문 배열 */
     requestFollowUps: async (projectId, q) => {
       const job = await runJob(`follow-up:${q.id}`, projectId, () =>
         call(() =>
           axiosClient.post(
             `/handovers/${projectId}/interviews/${q.sessionId}/follow-up-jobs`,
-            { questionId: q.questionId }, // TODO(BE): 어떤 질문의 추가 질문인지 지정하는 방식 확인
+            { questionId: q.questionId },
             opts()
           )
         )
@@ -274,52 +253,77 @@ export function createHandoverApi(_accessToken) {
     confirmInterview: (projectId, sessionId) =>
       call(() => axiosClient.post(`/handovers/${projectId}/interviews/${sessionId}/confirmations`, null, opts())),
 
-    /* PATCH /handovers/{projectId}/deadline → 마감일 연장 */
-    updateDeadline: (projectId, deadline) =>
-      call(() => axiosClient.patch(`/handovers/${projectId}/deadline`, { deadline }, opts())),
+    /* PATCH /handovers/{projectId}/deadline → 마감일 "연장" (기존보다 뒤 날짜만 가능)
+       본문: { deadline, reason(필수), expectedVersion(프로젝트 resourceVersion) }
+       버전이 어긋나면 409라서 최신 버전을 다시 받아 한 번만 재시도해요. */
+    updateDeadline: async (projectId, deadline, reason = '인수인계 마감일 설정') => {
+      const attempt = async () => {
+        const project = await call(() => axiosClient.get(`/handovers/${projectId}`, opts()));
+        return call(() =>
+          axiosClient.patch(
+            `/handovers/${projectId}/deadline`,
+            { deadline, reason, expectedVersion: project?.resourceVersion ?? 0 },
+            opts()
+          )
+        );
+      };
+      try {
+        return await attempt();
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) return attempt();
+        throw err;
+      }
+    },
 
-    /* PATCH /handovers/{projectId}/completion/criteria → 최소 완성도 / 퀴즈 커트라인 */
-    setCriteria: (projectId, { completion, quizCutoff }) =>
-      call(() =>
+    /* PATCH /handovers/{projectId}/completion/criteria
+       revision은 GET /completion 의 data.criteria.revision (프로젝트 resourceVersion과 별개) */
+    setCriteria: async (projectId, { completion, quizCutoff }) => {
+      const info = await call(() => axiosClient.get(`/handovers/${projectId}/completion`, opts()));
+      return call(() =>
         axiosClient.patch(
           `/handovers/${projectId}/completion/criteria`,
-          { minCompletenessScore: completion, quizCutline: quizCutoff }, // TODO(BE): 필드명 확인
+          {
+            minimumCompleteness: completion, // 80~100
+            quizPassingScore: quizCutoff, // 70~100
+            revision: info?.criteria?.revision ?? 0,
+          },
           opts()
         )
-      ),
+      );
+    },
 
-    /* POST /handovers/{projectId}/invitations → 후임자 등록 + 참여 코드 발급
-       successors: [{ email, name }]
+    /* POST /handovers/{projectId}/invitations → { name, email, roleName } 한 명씩
+       응답: 201 { data: { code } }
        onRegistered(email, code): 한 명 등록될 때마다 호출 (중간에 실패해도 이미 등록된 사람을 기억하기 위함)
-       반환: { [email]: code }
-       TODO(BE): 요청 형태(INVITATION_MODE)와 응답의 코드 필드명 확인 */
+       반환: { [email]: code } */
     createInvitations: async (projectId, successors, onRegistered) => {
       const out = {};
-      const done = (email, code) => {
-        out[email] = code;
-        onRegistered?.(email, code);
-      };
-      const url = `/handovers/${projectId}/invitations`;
-
-      if (INVITATION_MODE === 'single') {
-        for (const s of successors) {
-          const res = await call(() => axiosClient.post(url, { name: s.name, email: s.email }, opts()));
-          done(s.email, codeOf(res));
-        }
-        return out;
+      for (const s of successors) {
+        const res = await call(() =>
+          axiosClient.post(
+            `/handovers/${projectId}/invitations`,
+            { name: s.name, email: s.email, roleName: s.roleName },
+            opts()
+          )
+        );
+        const code = codeOf(res);
+        out[s.email] = code;
+        onRegistered?.(s.email, code);
       }
-
-      const res = await call(() => axiosClient.post(url, { successors }, opts()));
-      // 후임자별 코드 목록으로 오는 경우와, 코드 하나만 오는 경우를 모두 처리
-      const rows = asList(res?.invitations ?? res?.successors ?? res);
-      successors.forEach((s, i) => {
-        const row = rows.find((r) => r?.email === s.email) ?? rows[i];
-        done(s.email, codeOf(row) || codeOf(res));
-      });
       return out;
     },
 
-    /* POST /handovers/{projectId}/tasks/{taskId}/document-generation-jobs → 인수인계서 초안 생성 요청 */
+    /* ---- 아래는 서버에 아직 없거나 경로/구조가 달라요. HandoverFlow(초안 화면)를 고칠 때 같이 맞춰야 해요. ---- */
+
+    /* TODO(BE): document-generation-jobs 는 아직 미구현 */
+/* ===== handoverCreateApi.js 수정 =====
+ * 1) 파일 중간의 normalizeDraft 함수 전체를 삭제하세요. (초안 변환은 draftMapper.js가 맡아요)
+ * 2) createHandoverApi 안의 "아래는 서버에 아직 없거나..." 주석부터 return 객체 끝(`};`) 직전까지를
+ *    아래 내용으로 통째로 교체하세요.
+ */
+
+    /* TODO(BE): document-generation-jobs 는 아직 미구현 (404/405/501 → HandoverFlow가 초안 없이 진행)
+       API가 열리면 응답 형식에 맞춰 documentId / versionId 위치만 확인하세요. */
     generateDocument: async (projectId, taskId) => {
       const job = await runJob(`document:${taskId}`, projectId, () =>
         call(() =>
@@ -327,41 +331,37 @@ export function createHandoverApi(_accessToken) {
         )
       );
       const result = job?.result ?? job ?? {};
-      const documentId = result.documentId ?? result.document?.id ?? null;
-      const versionId = result.versionId ?? result.version?.id ?? result.latestVersionId ?? null;
-      return { documentId, versionId, draft: normalizeDraft(result) };
+      return {
+        documentId: result.documentId ?? result.document?.id ?? null,
+        versionId: result.versionId ?? result.version?.id ?? null,
+      };
     },
 
-    /* GET /handovers/{projectId}/documents → 인수인계서 목록 조회 */
-    getDocuments: async (projectId) => {
-      const res = await call(() => axiosClient.get(`/handovers/${projectId}/documents`, opts()));
-      return asList(res?.documents ?? res);
-    },
-
-    /* GET /handovers/{projectId}/documents/{documentId}/versions/{versionId} → 인수인계서 버전 상세 조회 */
-    getDocumentVersion: async (projectId, documentId, versionId) => {
-      const res = await call(() =>
-        axiosClient.get(`/handovers/${projectId}/documents/${documentId}/versions/${versionId}`, opts())
-      );
-      return { raw: res, draft: normalizeDraft(res) };
-    },
-
-    /* PATCH /handovers/{projectId}/documents/{documentId}/versions/{versionId} → 인수인계서 초안 수정 */
-    updateDocumentVersion: (projectId, documentId, versionId, values) =>
+    /* GET .../tasks/{taskId}/documents/versions/{versionId}/draft
+       → { documentId, versionId, taskId, confirmationId, title, revision, updatedAt, sections[] } */
+    getDraft: (projectId, taskId, versionId) =>
       call(() =>
-        axiosClient.patch(
-          `/handovers/${projectId}/documents/${documentId}/versions/${versionId}`,
-          { content: values }, // TODO(BE): 초안 수정 요청 바디 필드명 확인
+        axiosClient.get(`/handovers/${projectId}/tasks/${taskId}/documents/versions/${versionId}/draft`, opts())
+      ),
+
+    /* PUT 같은 경로. 전체 섹션 배열을 보내요(빠진 섹션은 삭제). revision은 마지막 조회/저장 응답 값.
+       오래된 revision이거나 이미 공개된 버전이면 409. → 갱신된 초안(새 revision 포함) */
+    updateDraft: (projectId, taskId, versionId, { revision, title, sections }) =>
+      call(() =>
+        axiosClient.put(
+          `/handovers/${projectId}/tasks/${taskId}/documents/versions/${versionId}/draft`,
+          { revision, title, sections },
           opts()
         )
       ),
 
-    /* POST /handovers/{projectId}/documents/{documentId}/versions/{versionId}/publication → 인수인계서 버전 공개 */
-    publishDocumentVersion: (projectId, documentId, versionId) =>
+    /* POST /handovers/{projectId}/documents/{documentId}/versions/{versionId}/publication
+       본문 { expectedVersion } = 초안의 revision. → { documentId, publishedVersionId, publishedAt, resourceVersion } */
+    publishDocumentVersion: (projectId, documentId, versionId, expectedVersion) =>
       call(() =>
         axiosClient.post(
           `/handovers/${projectId}/documents/${documentId}/versions/${versionId}/publication`,
-          null,
+          { expectedVersion },
           opts()
         )
       ),

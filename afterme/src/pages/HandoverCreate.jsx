@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import styles from './HandoverCreate.module.css';
-import { ApiError, createHandoverApi } from '../api/handoverCreateApi';
+import fileIcon from '../assets/images/card_file.svg';
+import { ApiError, createHandoverApi, FOLLOW_UP_ENABLED } from '../api/handoverCreateApi';
 
 const extra = styles;
 
@@ -17,9 +18,10 @@ const TOC = ['업무 개요', '파일 첨부', 'AI 답변 입력', '마감 설�
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const ALLOWED_EXT = ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'xlsx'];
 const MAX_FOLLOW_UP = 2;
+const MAX_ANSWER_LEN = 10000;
 
-const MIN_COMPLETION = 70;
-const MIN_QUIZ_CUTOFF = 80;
+const MIN_COMPLETION = 80;   
+const MIN_QUIZ_CUTOFF = 70;  
 const YEAR_COUNT = 5;
 const MAX_DEADLINE_DAYS = 31;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -83,14 +85,11 @@ const joinAnswer = (arr) => clean(arr ?? []).join('\n');
 const idOf = (data) => data?.projectId ?? data?.id ?? null;
 const taskIdOf = (data) => data?.taskId ?? data?.id ?? null;
 
-/* 에러 → 화면 메시지
-   - 서버 응답(ApiError): 400이면 서버가 준 필드 검증 메시지(errors[0].message)를 우선 사용
-   - 서버 코드가 있으면 상태별 안내문, 우리가 직접 던진 에러(code 없음)는 그 메시지를 그대로 사용
-   - 응답 없는 네트워크 오류만 "네트워크 확인" 안내, 그 외 코드 오류는 일반 안내 */
 const errorMessage = (err) => {
   if (err instanceof ApiError) {
     const fieldMsg = err.errors?.[0]?.message;
     if (err.status === 400 && fieldMsg) return fieldMsg;
+    if (err.status >= 500 && err.code) return DEFAULT_ERROR;
     if (err.code) return API_ERROR_MESSAGE[err.status] ?? err.message ?? DEFAULT_ERROR;
     return err.message || API_ERROR_MESSAGE[err.status] || DEFAULT_ERROR;
   }
@@ -353,7 +352,29 @@ const cleanGroups = (items) =>
       Object.fromEntries(Object.entries(it).map(([k, v]) => [k, Array.isArray(v) ? clean(v) : v]))
     )
     .filter((it) => Object.values(it).some((v) => (Array.isArray(v) ? v.length : v)));
+const IMPORTANCE_MAP = { 상: 'HIGH', 중: 'MEDIUM', 하: 'LOW' };
 
+const bulletList = (title, arr) => {
+  const list = clean(arr);
+  return list.length ? `[${title}]\n${list.map((v) => `- ${v}`).join('\n')}` : '';
+};
+
+/* 그룹 항목 → "- 라벨: 값 / 라벨: 값" 텍스트 */
+const groupText = (title, items, fields) => {
+  const rows = cleanGroups(items)
+    .map((it) =>
+      fields
+        .map((f) => {
+          const v = it[f.key];
+          const text = Array.isArray(v) ? v.join(', ') : v;
+          return text ? `${f.label}: ${text}` : '';
+        })
+        .filter(Boolean)
+        .join(' / ')
+    )
+    .filter(Boolean);
+  return rows.length ? `[${title}]\n${rows.map((r) => `- ${r}`).join('\n')}` : '';
+};
 export default function HandoverCreate({ organizationId, accessToken, currentMemberId, createdProject, onCreated }) {
   const api = useMemo(() => createHandoverApi(accessToken), [accessToken]);
 
@@ -400,6 +421,7 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
   const [submitError, setSubmitError] = useState('');
   const deadline = toDeadline(closing);
   const setClose = (patch) => setClosing((c) => ({ ...c, ...patch }));
+  const busyRef = useRef(false);
 
   /* 서버에 이미 만든 것들 (재시도해도 중복 생성되지 않게 ref에 진행 상황을 보관) */
   const serverRef = useRef({
@@ -427,7 +449,8 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
   const answeredCount = questions.filter((q) => hasText(answers[q.id] ?? [''])).length;
   const baseQuestions = questions.filter((q) => !(q.followUpOf ?? q.parentQuestionId));
   const answeredBase = baseQuestions.filter((q) => hasText(answers[q.id] ?? [''])).length;
-  const step3Valid = questions.length > 0 && answeredCount === questions.length;
+  const tooLong = questions.some((q) => joinAnswer(answers[q.id]).length > MAX_ANSWER_LEN);
+  const step3Valid = questions.length > 0 && answeredCount === questions.length && !tooLong;
   const deadlineOutOfRange = !!deadline && (deadline < today || deadline > maxDeadline);
   const emailsValid = closing.successors.every((r) => !r.email.trim() || EMAIL_RE.test(r.email.trim()));
   const successorsValid = closing.successors.every((r) => {
@@ -472,67 +495,81 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
     if (next.length) setFiles((prev) => [...prev, ...next]);
   };
 
-  /* ---------- 서버 준비: 프로젝트 → 업무 → 첨부파일 → 인터뷰(AI 질문) ----------
-     AI 질문을 받으려면 projectId / taskId가 필요해서 2단계 → 3단계 넘어갈 때 만들어요.
-     마감일은 4단계에서 정하므로 우선 최대 기간(오늘+31일)으로 만들고, 4단계에서 PATCH로 확정해요. */
   const ensureProject = async () => {
     const s = serverRef.current;
     if (s.projectId) return;
     if (!currentMemberId) {
       throw new ApiError(400, '전임자 정보를 확인할 수 없어요. 다시 로그인해 주세요.');
     }
-    const title = clean(taskNames).join(', ');
+    // 마감일은 "연장"만 가능해서, 허용되는 가장 이른 날짜(오늘)로 만들고 4단계에서 늘려요.
+    const startDate = seoulToday();
     const project = await api.createProject({
       organizationId,
-      title,
+      title: clean(taskNames).join(', '),
       roleName: `${org} ${role}`.trim(),
-      deadline: maxDeadline,
+      deadline: startDate,
       predecessorMemberIds: [String(currentMemberId)],
     });
     s.project = project;
     s.projectId = idOf(project);
-    s.deadline = project?.deadline ?? maxDeadline;
+    s.deadline = project?.deadline ?? startDate;
   };
 
-  const buildTaskBody = (name) => ({
-    name,
-    cycle,
-    importance,
-    organization: org,
-    role,
-    keywords,
-    coreRoles: clean(coreRoles),
-    positions: cleanGroups(positions),
-    events: cleanGroups(events),
-    repeatTasks: { weekly: clean(weekly), monthly: clean(monthly), semester: clean(semester) },
-    contacts: cleanGroups(contacts),
-    links: Object.fromEntries(Object.entries(links).map(([k, v]) => [k, clean(v)])),
+  const buildTaskCreateBody = (name) => ({
+    title: name,
+    importance: IMPORTANCE_MAP[importance],
+    ...(cycle ? { frequency: cycle } : {}),
   });
 
-  /* 서버에 아직 안 보낸 것(새 업무 / 새 파일 / 인터뷰 미시작)이 있는지 */
+  const buildTaskDetail = () => ({
+    overview: [
+      `[업무 주기] ${cycle}\n[중요도] ${importance}`,
+      org && role ? `[조직/역할] ${org} ${role}` : '',
+      keywords.length ? `[주요 키워드] ${keywords.join(', ')}` : '',
+      bulletList('핵심 역할', coreRoles),
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+    details: [
+      groupText('직책/한 줄 역할', positions, POSITION_FIELDS),
+      groupText('주요 행사', events, EVENT_FIELDS),
+      bulletList('매주 반복 업무', weekly),
+      bulletList('매월 반복 업무', monthly),
+      bulletList('학기 시작/말 반복 업무', semester),
+      groupText('주요 소통 대상', contacts, CONTACT_FIELDS),
+      ...LINK_FIELDS.map(({ key, label }) => bulletList(`링크(${label})`, links[key])),
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+  });
+
   const needsSync = () => {
     const s = serverRef.current;
     return (
       questions.length === 0 ||
       clean(taskNames).length > s.tasks.length ||
+      s.tasks.some((t) => !t.detailSent) ||
       files.some((f) => !s.uploaded.has(f)) ||
       s.sessions.length < s.tasks.length
     );
   };
 
-  /* 이미 보낸 것은 건너뛰고 새로 생긴 것만 보내요. (뒤로 갔다가 업무/파일을 추가한 경우도 반영)
-     참고: 이미 등록된 업무의 수정/삭제, 이미 올린 파일의 삭제는 명세서에 API가 없어 반영하지 않아요. */
   const prepareInterviews = async () => {
     const s = serverRef.current;
     await ensureProject();
 
     const names = clean(taskNames);
     for (let i = s.tasks.length; i < names.length; i += 1) {
-      const task = await api.createTask(s.projectId, buildTaskBody(names[i]));
-      s.tasks.push({ taskId: taskIdOf(task), name: names[i] });
+      const task = await api.createTask(s.projectId, buildTaskCreateBody(names[i]));
+      s.tasks.push({ taskId: taskIdOf(task), name: names[i], detailSent: false });
     }
 
-    // 첨부파일은 첫 번째 업무에 붙여요. (업무별로 나누고 싶으면 파일마다 taskId를 고르는 UI가 필요해요)
+    for (const t of s.tasks) {
+      if (t.detailSent) continue;
+      await api.updateTask(s.projectId, t.taskId, buildTaskDetail());
+      t.detailSent = true;
+    }
+
     const firstTaskId = s.tasks[0]?.taskId;
     for (const f of files) {
       if (s.uploaded.has(f)) continue;
@@ -553,16 +590,18 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
   };
 
   const goStep2Next = async () => {
-    if (!step2Valid) return;
+    if (!step2Valid || busyRef.current) return;
+    busyRef.current = true;
     setStep(2);
-    if (!needsSync()) return;
 
-    setAiLoading(true);
-    setAiError({});
     try {
+      if (!needsSync()) return;
+
+      setAiLoading(true);
+      setAiError({});
+
       const all = await prepareInterviews();
 
-      // 이미 화면에 있는 질문/답변은 그대로 두고, 새로 받은 것만 붙여요.
       setQuestions((prev) => {
         const known = new Set(prev.map((q) => q.id));
         return [...prev, ...all.filter((q) => !known.has(q.id))];
@@ -578,9 +617,11 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
         if (q.savedAnswer && !(q.id in savedRef.current)) savedRef.current[q.id] = q.savedAnswer;
       });
     } catch (err) {
+      console.error('[prepareInterviews]', err?.status, err?.url, err?.errors ?? err);
       setAiError({ _load: errorMessage(err) });
     } finally {
       setAiLoading(false);
+      busyRef.current = false;
     }
   };
 
@@ -599,6 +640,11 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
       await saveAnswer(q);
     } catch {
       setAiError((e) => ({ ...e, [q.id]: 'save' }));
+      return;
+    }
+
+    if (!FOLLOW_UP_ENABLED) {
+      setAiError((e) => ({ ...e, [q.id]: false }));
       return;
     }
 
@@ -652,11 +698,12 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
     }
   };
 
-  /* 아직 서버에 등록하지 않은 후임자만 등록하고, 받은 참여 코드를 화면에 보여줘요.
-     (이미 등록한 후임자는 다시 보내지 않아 중복 등록/409를 막아요) */
   const registerSuccessors = async () => {
     const s = serverRef.current;
-    const pending = filledSuccessors().filter((r) => !s.invitedEmails.has(r.email));
+    const roleName = `${org} ${role}`.trim();
+    const pending = filledSuccessors()
+      .filter((r) => !s.invitedEmails.has(r.email))
+      .map((r) => ({ ...r, roleName }));
     if (pending.length === 0) return;
 
     const issued = await api.createInvitations(s.projectId, pending, (email) => s.invitedEmails.add(email));
@@ -728,7 +775,10 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
       await ensureProject(); // 보통은 3단계 진입 때 이미 만들어져 있어요.
 
       if (deadline !== s.deadline) {
-        await api.updateDeadline(s.projectId, deadline);
+        if (deadline < s.deadline) {
+          throw new ApiError(400, '이미 생성된 인수인계서의 마감일은 앞당길 수 없어요. 더 늦은 날짜를 선택해 주세요.');
+        }
+        await api.updateDeadline(s.projectId, deadline, '인수인계 마감일 설정');
         s.deadline = deadline;
       }
 
@@ -880,8 +930,7 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
               <Footer
                 onNext={goStep1Next}
                 nextEnabled={step1Valid}
-                warning={showWarning && !step1Valid ? '빈칸이 있어요! 페이지를 다시 확인해 주세요.' : ''}
-              />
+                warning={confirmError || (tooLong ? '답변은 질문당 10,000자까지 입력할 수 있어요.' : '')}              />
             </>
           )}
 
@@ -917,11 +966,12 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
                       <ul className={extra.fileList}>
                         {files.map((f, i) => (
                           <li key={`${f.name}-${i}`} className={extra.fileItem}>
+                            <img src={fileIcon} alt="" className={extra.fileIcon} />
                             <span className={extra.fileName}>{f.name}</span>
                             <span className={extra.fileSize}>{fileSizeLabel(f.size)}</span>
                             <button
                               type="button"
-                              className={styles.removeBtn}
+                              className={extra.fileRemove}
                               aria-label={`${f.name} 삭제`}
                               onClick={() => setFiles(files.filter((_, idx) => idx !== i))}
                             >
@@ -930,7 +980,7 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
                           </li>
                         ))}
                       </ul>
-                    </div>
+                                          </div>
                     {fileError && <p className={extra.warning} role="alert">{fileError}</p>}
                   </Question>
 
@@ -1000,10 +1050,13 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
                     const resolvedParentId = parentId ?? q.id;
                     const number = baseQuestions.findIndex((x) => x.id === resolvedParentId) + 1;
 
+                    const followIdx = isFollow
+                      ? questions.filter((x) => x.followUpOf === q.followUpOf).findIndex((x) => x.id === q.id) + 1
+                      : 0;
                     return (
                       <div key={q.id} className={styles.field}>
                         {isFollow && (
-                          <span className={extra.badge}>AI 추가 질문 {q.followUpIndex}/{MAX_FOLLOW_UP}</span>
+                          <span className={extra.badge}>AI 추가 질문 {followIdx}/{MAX_FOLLOW_UP}</span>
                         )}
                         <label className={extra.qLabel}>Q. 질문 {number}</label>
                         {q.text && <p className={styles.hint}>{q.text}</p>}
