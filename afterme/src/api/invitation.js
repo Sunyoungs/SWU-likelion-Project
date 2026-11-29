@@ -3,7 +3,7 @@ import axiosClient from './axiosClient';
 /**
  * 초대 코드 확인 (참여 상태는 바뀌지 않음)
  * POST /api/handovers-invitations/verify · 로그인 필요
- * 요청: { code } · 성공 200 → { organizationId, organizationName }
+ * 요청: { code } · 성공 200 → { organizationId, projectId, projectTitle, roleName }
  * 실패 400 형식 오류 / 401 인증 실패 / 404 유효한 코드 없음 / 409 이미 사용한 코드
  */
 export function verifyInvitation(code) {

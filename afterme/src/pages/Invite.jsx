@@ -32,7 +32,7 @@ const GUIDE_TEXT = '초대 코드를 입력해 주세요.';
 export default function Invite() {
   const navigate = useNavigate();
   const [code, setCode] = useState('');
-  const [invite, setInvite] = useState(null); // 확인된 조직 정보 { organizationId, organizationName }
+  const [invite, setInvite] = useState(null); // 확인된 초대 정보 { organizationId, projectId, projectTitle, roleName }
   const [error, setError] = useState(''); // 값이 있으면 에러 상태: 핑크 안내문 + 핑크 버튼
   const [isLooking, setIsLooking] = useState(false);
   const [isJoining, setIsJoining] = useState(false);
@@ -165,9 +165,11 @@ export default function Invite() {
                     <p className={styles.orgLabel}>초대받은 조직</p>
                     {invite ? (
                       <div className={styles.orgInfo}>
-                        <p className={styles.orgName}>{invite.organizationName}</p>
-                        {/* 확인 API 응답에 역할이 없어서, 값이 올 때만 표시 */}
-                        {invite.role && <p className={styles.orgRole}>역할 : {invite.role}</p>}
+                        {/* verify 응답: { organizationId, projectId, projectTitle, roleName } */}
+                        <p className={styles.orgName}>{invite.projectTitle ?? invite.organizationName}</p>
+                        {invite.roleName && (
+                          <p className={styles.orgRole}>역할 : {invite.roleName}</p>
+                        )}
                       </div>
                     ) : (
                       <div className={styles.orgEmpty}>
