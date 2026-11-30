@@ -66,10 +66,8 @@ function HandoverStatus() {
       setLoading(true);
       setError('');
       try {
-        const [detail, statusData] = await Promise.all([
-          fetchHandoverDetail(projectId),
-          fetchHandoverStatus(projectId),
-        ]);
+        const detail = await fetchHandoverDetail(projectId);
+        const statusData = await fetchHandoverStatus(projectId, detail);
         if (cancelled) return;
         setProject(detail);
         setStatus(statusData);

@@ -3,9 +3,11 @@ import axiosClient from './axiosClient';
 /**
  * 알림 목록 조회
  * GET /api/notifications · 로그인 필요
- * TODO: 상세 명세(쿼리 파라미터, 응답 필드)를 받으면 확인
+ * 화면이 직접 페이지를 나누므로 한 번에 넉넉히 받는다 (공통 목록 규칙: page 0부터, size 1~100)
+ * 응답 항목: { id, type, message, target, readAt, createdAt } (노션 알림 상세 명세 기준)
+ * TODO(BE 요청 1-10): 목록 응답 형식과 type 값 목록 확정되면 확인
  */
-export function getNotifications(params) {
+export function getNotifications(params = { page: 0, size: 100 }) {
   return axiosClient.get('/notifications', { params, skipErrorAlert: true });
 }
 

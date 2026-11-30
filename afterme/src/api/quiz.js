@@ -1,4 +1,5 @@
 import axiosClient from './axiosClient';
+import { toTeamName } from './project';
 import { mockQuizPage, mockQuizSet, mockQuizGrading, mockQuizAttempt, mockQuizWeakAreas, mockTopics } from './mock-data';
 
 // 퀴즈 API. 백엔드(SWU-likelion-BE quiz 모듈) 응답을 화면이 쓰는 모양으로 바꿔서 돌려준다.
@@ -37,7 +38,7 @@ export const isQuizForbidden = (error) => error?.response?.data?.code === 'FORBI
 const getTeamName = (projectId) =>
   axiosClient
     .get(`/handovers/${projectId}`, { skipErrorAlert: true })
-    .then((detail) => (detail?.roleName ?? '').trim().split(/\s+/)[0])
+    .then((detail) => toTeamName(detail))
     .catch(() => '');
 
 // ---------- 서버 응답 → 화면 모양 ----------

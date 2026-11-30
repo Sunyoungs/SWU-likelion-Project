@@ -10,7 +10,7 @@ import DownloadImg from '../assets/images/document_download.svg';
 import ExternalImg from '../assets/images/document_external.svg';
 import UploadImg from '../assets/images/document_upload.svg';
 import InfoImg from '../assets/images/update_warning.svg';
-import { fetchHandoverDetail, fetchDocumentView, fetchDocumentVersions, recordDocumentRead, getAttachmentDownloadUrl, searchDocument, uploadTaskAttachment, createRevisionDraft, updateDocumentDraft } from '../api/handoverApi';
+import { fetchHandoverDetail, fetchDocumentView, fetchDocumentVersions, recordDocumentRead, openTaskAttachment, searchDocument, uploadTaskAttachment, createRevisionDraft, updateDocumentDraft } from '../api/handoverApi';
 import { ROLE } from '../utils/handoverFormat';
 import styles from './DocumentViewer.module.css';
 
@@ -431,13 +431,13 @@ function DocumentViewer() {
   };
 
   const handleDownload = async (attachment) => {
+    const attachmentTaskId = attachment.taskId ?? taskId;
+    if (!attachmentTaskId) {
+      alert('파일이 연결된 업무 정보를 찾지 못했어요. 새로고침 후 다시 시도해 주세요.');
+      return;
+    }
     try {
-      const { url } = await getAttachmentDownloadUrl(projectId, attachment.attachmentId);
-      if (!url) {
-        alert('목업 모드에서는 파일을 내려받을 수 없어요.');
-        return;
-      }
-      window.open(url, '_blank', 'noopener');
+      await openTaskAttachment(projectId, attachmentTaskId, attachment);
     } catch (err) {
       alert(
         err?.response?.status === 404

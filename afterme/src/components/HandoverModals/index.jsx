@@ -31,6 +31,7 @@ export const ExtendDeadlineModal = ({ item, onClose, onSubmit }) => {
   const [year, setYear] = useState(initial.year);
   const [month, setMonth] = useState(initial.month);
   const [day, setDay] = useState(initial.day);
+  const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -44,19 +45,27 @@ export const ExtendDeadlineModal = ({ item, onClose, onSubmit }) => {
   else if (currentDeadline && selected <= currentDeadline)
     validation = `현재 마감일(${formatDot(currentDeadline)}) 이후로 선택해 주세요.`;
   else if (diff > MAX_DAYS) validation = `마감일은 오늘부터 ${MAX_DAYS}일 이내로만 설정할 수 있어요.`;
+  const reasonMissing = !reason.trim();
 
   const years = [today.getFullYear(), today.getFullYear() + 1];
   const months = Array.from({ length: 12 }, (_, i) => i + 1);
   const days = Array.from({ length: maxDay }, (_, i) => i + 1);
 
   const handleSubmit = async () => {
-    if (validation || submitting) return;
+    if (validation || reasonMissing || submitting) return;
     setSubmitting(true);
     setError('');
     try {
-      await onSubmit(`${year}-${pad(month)}-${pad(safeDay)}`);
+      await onSubmit(`${year}-${pad(month)}-${pad(safeDay)}`, reason.trim());
     } catch (err) {
-      setError(errorMessage(err, '기간을 연장하지 못했어요. 잠시 후 다시 시도해 주세요.'));
+      const status = err?.response?.status;
+      setError(
+        status === 403
+          ? '마감일 연장은 조직 관리자만 할 수 있어요. 관리자(회장)에게 요청해 주세요.'
+          : status === 409
+            ? '이미 완료됐거나 다른 곳에서 변경된 인수인계예요. 새로고침 후 다시 시도해 주세요.'
+            : errorMessage(err, '기간을 연장하지 못했어요. 잠시 후 다시 시도해 주세요.')
+      );
       setSubmitting(false);
     }
   };
@@ -100,6 +109,19 @@ export const ExtendDeadlineModal = ({ item, onClose, onSubmit }) => {
         {select('일', safeDay, days, setDay)}
       </div>
 
+      <label className={styles.reasonField}>
+        <span className={styles.reasonLabel}>연장 사유</span>
+        <textarea
+          className={styles.reasonInput}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          placeholder="연장이 필요한 이유를 입력해 주세요."
+          rows={3}
+          maxLength={500}
+          disabled={submitting}
+        />
+      </label>
+
       {(validation || error) && (
         <p className={modalStyles.error} role="alert">
           {validation || error}
@@ -113,7 +135,7 @@ export const ExtendDeadlineModal = ({ item, onClose, onSubmit }) => {
           variant="primary"
           className={modalStyles.confirmBtn}
           onClick={handleSubmit}
-          disabled={Boolean(validation) || submitting}
+          disabled={Boolean(validation) || reasonMissing || submitting}
         />
       </div>
     </Modal>

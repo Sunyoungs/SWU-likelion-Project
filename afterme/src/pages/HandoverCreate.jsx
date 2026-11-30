@@ -414,14 +414,17 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
     invitedEmails: new Set(), // 서버에 후임자로 등록 완료한 이메일
   });
   const savedRef = useRef({}); // { [qId]: 마지막으로 서버에 저장한 답변 }
+  const revisionRef = useRef({}); // { [qId]: 마지막으로 받은 답변 버전(revisionNo) → 다음 저장의 expectedRevisionNo }
   const analyzedRef = useRef({}); // { [qId]: 마지막으로 AI 추가 질문을 요청한 답변 }
 
   const toggleKeyword = (k) =>
     setKeywords((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
 
+  // 마감일은 프로젝트를 만들 때 확정해야 해서 1단계에서 받아요. (아래 deadlineOutOfRange 참고)
+  const deadlineReady = !!deadline && deadline >= today && deadline <= maxDeadline;
   const step1Valid = useMemo(
-    () => hasText(taskNames) && !!cycle && !!importance && !!org && !!role,
-    [taskNames, cycle, importance, org, role]
+    () => hasText(taskNames) && !!cycle && !!importance && !!org && !!role && deadlineReady,
+    [taskNames, cycle, importance, org, role, deadlineReady]
   );
   const step2Valid = checks.every(Boolean);
   const answeredCount = questions.filter((q) => hasText(answers[q.id] ?? [''])).length;
@@ -436,7 +439,9 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
     if (!email && !name) return true; // 후임자는 선택 사항
     return EMAIL_RE.test(email) && !!name;
   });
-  const step4Valid = !!deadline && !deadlineOutOfRange && emailsValid && successorsValid;
+  const step4Valid = deadlineReady && emailsValid && successorsValid;
+  // 프로젝트가 만들어진 뒤에는 마감일을 바꿀 수 없어요. (연장은 목록의 '기간 연장하기', 관리자 권한)
+  const deadlineLocked = Boolean(serverRef.current.projectId);
   const thisYear = Number(today.slice(0, 4));
   const yearOptions = Array.from({ length: YEAR_COUNT }, (_, i) => String(thisYear + i));
   const monthOptions = Array.from({ length: 12 }, (_, i) => pad(i + 1));
@@ -474,39 +479,56 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
 
   /* ---------- 서버 준비: 프로젝트 → 업무 → 첨부파일 → 인터뷰(AI 질문) ----------
      AI 질문을 받으려면 projectId / taskId가 필요해서 2단계 → 3단계 넘어갈 때 만들어요.
-     마감일은 4단계에서 정하므로 우선 최대 기간(오늘+31일)으로 만들고, 4단계에서 PATCH로 확정해요. */
+     마감일은 1단계에서 정한 날짜로 만들어요. (서버는 생성 후 마감일을 관리자만, 더 뒤 날짜로만 바꿀 수 있어요) */
   const ensureProject = async () => {
     const s = serverRef.current;
     if (s.projectId) return;
-    if (!currentMemberId) {
-      throw new ApiError(400, '전임자 정보를 확인할 수 없어요. 다시 로그인해 주세요.');
+    if (!organizationId || !currentMemberId) {
+      throw new ApiError(400, '조직·전임자 정보를 확인할 수 없어요. 관리자에게 문의해 주세요.');
+    }
+    if (!deadline || deadlineOutOfRange) {
+      throw new ApiError(400, `마감일을 오늘부터 31일 후(${maxDeadline})까지로 선택해 주세요.`);
     }
     const title = clean(taskNames).join(', ');
     const project = await api.createProject({
       organizationId,
       title,
-      roleName: `${org} ${role}`.trim(),
-      deadline: maxDeadline,
+      roleName: role,
+      affiliationName: org,
+      deadline,
       predecessorMemberIds: [String(currentMemberId)],
     });
     s.project = project;
     s.projectId = idOf(project);
-    s.deadline = project?.deadline ?? maxDeadline;
+    s.deadline = project?.deadline ?? deadline;
   };
 
+  /* 업무 등록 본문: 서버는 title / overview / details(문자열)만 받아서,
+     1·2단계의 상세 입력값은 details에 JSON 문자열로 담아요. (TODO(BE 요청 2-5): 저장 형식 확정) */
   const buildTaskBody = (name) => ({
-    name,
-    cycle,
-    importance,
-    organization: org,
-    role,
-    keywords,
-    coreRoles: clean(coreRoles),
-    positions: cleanGroups(positions),
-    events: cleanGroups(events),
-    repeatTasks: { weekly: clean(weekly), monthly: clean(monthly), semester: clean(semester) },
-    contacts: cleanGroups(contacts),
-    links: Object.fromEntries(Object.entries(links).map(([k, v]) => [k, clean(v)])),
+    title: name,
+    overview: [
+      cycle && `업무 주기: ${cycle}`,
+      importance && `중요도: ${importance}`,
+      org && `소속: ${org}`,
+      role && `직책: ${role}`,
+      clean(coreRoles).length > 0 && `핵심 역할: ${clean(coreRoles).join(', ')}`,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+    details: JSON.stringify({
+      cycle,
+      importance,
+      organization: org,
+      role,
+      keywords,
+      coreRoles: clean(coreRoles),
+      positions: cleanGroups(positions),
+      events: cleanGroups(events),
+      repeatTasks: { weekly: clean(weekly), monthly: clean(monthly), semester: clean(semester) },
+      contacts: cleanGroups(contacts),
+      links: Object.fromEntries(Object.entries(links).map(([k, v]) => [k, clean(v)])),
+    }),
   });
 
   /* 서버에 아직 안 보낸 것(새 업무 / 새 파일 / 인터뷰 미시작)이 있는지 */
@@ -576,6 +598,7 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
       });
       all.forEach((q) => {
         if (q.savedAnswer && !(q.id in savedRef.current)) savedRef.current[q.id] = q.savedAnswer;
+        if (q.revisionNo != null && !(q.id in revisionRef.current)) revisionRef.current[q.id] = q.revisionNo;
       });
     } catch (err) {
       setAiError({ _load: errorMessage(err) });
@@ -587,8 +610,9 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
   const saveAnswer = async (q) => {
     const content = joinAnswer(answers[q.id]);
     if (!content || savedRef.current[q.id] === content) return;
-    await api.saveAnswer(serverRef.current.projectId, q, content);
+    const saved = await api.saveAnswer(serverRef.current.projectId, q, content, revisionRef.current[q.id]);
     savedRef.current[q.id] = content;
+    if (saved?.revisionNo != null) revisionRef.current[q.id] = saved.revisionNo;
   };
 
   const analyzeAnswer = async (q) => {
@@ -659,7 +683,7 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
     const pending = filledSuccessors().filter((r) => !s.invitedEmails.has(r.email));
     if (pending.length === 0) return;
 
-    const issued = await api.createInvitations(s.projectId, pending, (email) => s.invitedEmails.add(email));
+    const issued = await api.createInvitations(s.projectId, pending, (email) => s.invitedEmails.add(email), role);
     const code = Object.values(issued).find(Boolean);
     if (code) setClosing((c) => ({ ...c, inviteCode: c.inviteCode || code }));
   };
@@ -725,12 +749,7 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
     setSubmitError('');
 
     try {
-      await ensureProject(); // 보통은 3단계 진입 때 이미 만들어져 있어요.
-
-      if (deadline !== s.deadline) {
-        await api.updateDeadline(s.projectId, deadline);
-        s.deadline = deadline;
-      }
+      await ensureProject(); // 보통은 3단계 진입 때 이미 만들어져 있어요. (마감일도 이때 확정)
 
       const criteriaKey = `${closing.completion}/${closing.quizCutoff}`;
       if (s.criteriaSent !== criteriaKey) {
@@ -816,6 +835,34 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
                       <Select value={org} onChange={setOrg} options={ORG_OPTIONS} className={styles.wide} />
                       <Select value={role} onChange={setRole} options={ROLE_OPTIONS} />
                     </div>
+                  </div>
+
+                  <div className={styles.field}>
+                    <label className={styles.label}>인수인계 마감일</label>
+                    {deadlineLocked ? (
+                      <div className={styles.dlDateRow}>
+                        <span>{deadline.replaceAll('-', '.')}</span>
+                        {dLabel && <strong className={styles.dlDday}>{dLabel}</strong>}
+                      </div>
+                    ) : (
+                      <div className={styles.dlDateRow}>
+                        <DateSelect label="년" value={closing.year} onChange={changeYear} options={yearOptions} placeholder="0000" listMax={5} />
+                        <span className={styles.dlUnit}>년</span>
+                        <DateSelect label="월" value={closing.month} onChange={changeMonth} options={monthOptions} placeholder="00" />
+                        <span className={styles.dlUnit}>월</span>
+                        <DateSelect label="일" value={closing.day} onChange={(d) => setClose({ day: d })} options={dayOptions} placeholder="00" listMax={5} />
+                        <span className={styles.dlUnit}>일</span>
+                        {dLabel && <strong className={styles.dlDday}>{dLabel}</strong>}
+                      </div>
+                    )}
+                    <p className={styles.dlHint}>
+                      {deadlineLocked
+                        ? '인수인계가 만들어진 뒤에는 마감일을 바꿀 수 없어요. 연장이 필요하면 관리자(회장)에게 요청하세요.'
+                        : '오늘 이후 최대 31일까지 설정할 수 있어요. 다음 단계로 넘어가면 바꿀 수 없으니 확인해 주세요.'}
+                    </p>
+                    {deadlineOutOfRange && (
+                      <p className={styles.dlWarning} role="alert">선택할 수 없는 날짜예요. 오늘부터 31일 후({maxDeadline})까지 선택해 주세요.</p>
+                    )}
                   </div>
 
                   <div className={styles.field}>
@@ -1058,20 +1105,12 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
 
                 <div className={styles.dlWrap}>
                   <div className={styles.dlBlock}>
-                    <p className={styles.dlLabel}>인수인계 마감일을 지정해 주세요.</p>
+                    <p className={styles.dlLabel}>인수인계 마감일</p>
                     <div className={styles.dlDateRow}>
-                      <DateSelect label="년" value={closing.year} onChange={changeYear} options={yearOptions} placeholder="0000" listMax={5} />
-                      <span className={styles.dlUnit}>년</span>
-                      <DateSelect label="월" value={closing.month} onChange={changeMonth} options={monthOptions} placeholder="00" />
-                      <span className={styles.dlUnit}>월</span>
-                      <DateSelect label="일" value={closing.day} onChange={(d) => setClose({ day: d })} options={dayOptions} placeholder="00" listMax={5} />
-                      <span className={styles.dlUnit}>일</span>
+                      <span>{deadline ? deadline.replaceAll('-', '.') : '-'}</span>
                       {dLabel && <strong className={styles.dlDday}>{dLabel}</strong>}
                     </div>
-                    <p className={styles.dlHint}>오늘 이후 최대 31일까지 설정할 수 있어요. 이후 연장이 필요하면 관리자(회장)에게 요청하세요.</p>
-                    {deadlineOutOfRange && (
-                      <p className={styles.dlWarning} role="alert">선택할 수 없는 날짜예요. 오늘부터 31일 후({maxDeadline})까지 선택해 주세요.</p>
-                    )}
+                    <p className={styles.dlHint}>1단계에서 정한 마감일이에요. 연장이 필요하면 관리자(회장)에게 요청하세요.</p>
                   </div>
 
                   <div className={styles.dlBlock}>
