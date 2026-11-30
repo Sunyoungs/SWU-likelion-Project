@@ -8,7 +8,7 @@ import CalendarIcon from '../assets/images/Quiz_resultCalendar.svg';
 import CorrectIcon from '../assets/images/Quiz_resultCorrect.svg';
 import WrongIcon from '../assets/images/Quiz_resultWrong.svg';
 import Illust from '../assets/images/Quiz_resultIllust.png';
-import { getAttemptResult } from '../api/quiz';
+import { getAttemptResult, MAX_ATTEMPTS } from '../api/quiz';
 import LoadState from '../components/LoadState';
 import { useApi } from '../hooks/useApi';
 import { daysUntil, formatDateTime, formatDateWithWeekday } from '../utils/date';
@@ -30,7 +30,7 @@ function QuizResult() {
 function QuizResultView({ result }) {
   const navigate = useNavigate();
   const { projectId, quizSetId, attemptId } = useParams();
-  const { teamName, passingScore, attempt, submittedAt, retakeAt } = result;
+  const { teamName, passingScore, attempt, submittedAt } = result;
   const items = result.items.map((item, index) => ({
     no: index + 1,
     type: RESULT_TYPE_LABEL[item.type],
@@ -39,6 +39,11 @@ function QuizResultView({ result }) {
     correct: item.correct,
     note: item.aiEvaluation,
   }));
+
+  // 마지막 회차(3회차)면 더 응시할 수 없으므로 재응시 영역을 숨긴다.
+  // (서버는 3회차 미통과에도 nextAllowedAt을 주지만 새 응시는 409로 막는다)
+  const retakeAt = attempt != null && attempt >= MAX_ATTEMPTS ? null : result.retakeAt;
+  const nextRound = (attempt ?? 1) + 1;
 
   // 남은 일수: 서버가 준 재응시 가능 시각까지 (올림). 0 이하면 지금 재응시 가능
   const retakeInDays = retakeAt ? daysUntil(retakeAt) : 0;
@@ -99,8 +104,8 @@ function QuizResultView({ result }) {
                 <p className={styles.note}>
                   {passed
                     ? canRetake
-                      ? '지금 2차 테스트를 응시할 수 있어요'
-                      : `${retakeInDays}일 후 2차 테스트를 응시할 수 있어요`
+                      ? `지금 ${nextRound}차 테스트를 응시할 수 있어요`
+                      : `${retakeInDays}일 후 ${nextRound}차 테스트를 응시할 수 있어요`
                     : canRetake
                       ? '지금 다시 응시할 수 있어요'
                       : `${retakeInDays}일 후부터 다시 응시할 수 있어요`}
@@ -112,7 +117,7 @@ function QuizResultView({ result }) {
 
         {retakeAt && (
           <Button
-            text={passed ? '2차 테스트 보기' : canRetake ? '재응시' : `재응시 (${retakeInDays}일 후)`}
+            text={passed ? `${nextRound}차 테스트 보기` : canRetake ? '재응시' : `재응시 (${retakeInDays}일 후)`}
             variant={canRetake && !passed ? 'primary' : 'white'}
             className={styles.retakeButton}
             onClick={canRetake ? () => navigate(`/handovers/${projectId}/quizzes/${quizSetId}/attempts`) : undefined}

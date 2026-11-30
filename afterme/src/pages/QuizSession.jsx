@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import Button from '../components/Button';
 import ProgressBar from '../components/ProgressBar';
@@ -11,9 +11,14 @@ import {
   startAttempt,
   getAttemptQuestions,
   submitAttempt,
+  getGenerationStatus,
+  retryGeneration,
   questionTypeLabel,
-  isQuizConflict,
+  isQuizRetryWait,
+  isQuizExhausted,
+  isQuizGenerating,
   isQuizForbidden,
+  QUESTION_STATUS,
 } from '../api/quiz';
 import LoadState from '../components/LoadState';
 import { useApi } from '../hooks/useApi';
@@ -24,19 +29,93 @@ function QuizSession() {
 
   // 화면에 들어오면 응시를 시작(POST)하고, 발급된 attemptId로 문항을 조회한다.
   // 제출하지 않은 응시가 있으면 서버가 그 응시를 돌려주므로, 시작 요청이 두 번 가도 응시는 하나만 생긴다.
-  const { data, loading, error, reload } = useApi(
-    () =>
-      startAttempt(projectId, quizSetId).then(async ({ attemptId }) => ({
-        attemptId,
-        quizSet: await getAttemptQuestions(projectId, quizSetId, attemptId),
-      })),
-    [projectId, quizSetId],
-  );
+  // 2·3회차는 서버가 새 문항을 만드는 동안 문항이 없으므로, 준비될 때까지 생성 안내를 보여 준다.
+  const { data, loading, error, reload } = useApi(async () => {
+    const started = await startAttempt(projectId, quizSetId);
+    if (started.status !== QUESTION_STATUS.READY) return { started, quizSet: null };
+    return { started, quizSet: await getAttemptQuestions(projectId, quizSetId, started.attemptId) };
+  }, [projectId, quizSetId]);
 
-  if (isQuizConflict(error)) return <p>아직 다시 응시할 수 없어요. 재응시 가능일 이후에 다시 시도해 주세요.</p>;
+  if (isQuizRetryWait(error)) return <p>아직 다시 응시할 수 없어요. 재응시 가능일 이후에 다시 시도해 주세요.</p>;
+  if (isQuizExhausted(error)) return <p>최대 3회 응시를 모두 사용했어요. 지난 결과는 퀴즈 목록에서 볼 수 있어요.</p>;
   if (isQuizForbidden(error)) return <p>퀴즈는 후임자만 응시할 수 있어요.</p>;
+  // 시작 응답과 문항 조회 사이에 상태가 바뀐 경우: 다시 시작 요청을 보내 현재 상태를 받는다
+  if (isQuizGenerating(error)) return <QuestionGenerating started={{}} onReady={reload} />;
   if (loading || error) return <LoadState loading={loading} error={error} what="퀴즈" onRetry={reload} />;
-  return <QuizSessionView quizSet={data.quizSet} attemptId={data.attemptId} />;
+  if (!data.quizSet) return <QuestionGenerating started={data.started} onReady={reload} />;
+  return <QuizSessionView quizSet={data.quizSet} attemptId={data.started.attemptId} />;
+}
+
+const POLL_MS = 3000;
+
+// 재응시(2·3회차) 문항 생성 대기 화면.
+// 생성 작업 상태를 3초마다 조회하고, 끝나면 onReady로 응시 시작을 다시 불러 문항을 받는다.
+// 생성에 실패하면 [다시 만들기]로 작업을 재시도한다. 재시도해도 응시 횟수는 늘지 않는다.
+function QuestionGenerating({ started, onReady }) {
+  const { projectId } = useParams();
+  const { generationJobId: jobId, attemptNo } = started;
+  const [failed, setFailed] = useState(started.status === QUESTION_STATUS.FAILED);
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState(null);
+
+  useEffect(() => {
+    if (failed) return undefined;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      // 작업 id가 없으면(상태가 막 바뀐 경우) 응시 시작을 다시 불러 확인한다
+      if (!jobId) {
+        onReady();
+        return;
+      }
+      try {
+        const status = await getGenerationStatus(projectId, jobId);
+        if (cancelled) return;
+        if (status === 'SUCCEEDED') onReady();
+        if (status === 'FAILED') setFailed(true);
+      } catch {
+        // 조회가 한 번 실패해도 다음 주기에 다시 조회한다
+      }
+    }, POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [failed, jobId, projectId, onReady]);
+
+  const retry = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      await retryGeneration(projectId, jobId);
+      setFailed(false);
+    } catch (err) {
+      setRetryError(submitErrorMessage(err, { conflict: '이미 다시 만들고 있어요. 잠시 후 확인해 주세요.' }));
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  const what = attemptNo ? `${attemptNo}차 퀴즈 문제` : '퀴즈 문제';
+  if (!failed) {
+    return (
+      <div className={styles.generating} role="status" aria-live="polite">
+        <span className={styles.spinner} aria-hidden="true" />
+        <p className={styles.generatingTitle}>{what}를 만들고 있어요</p>
+        <p className={styles.generatingNote}>재응시는 새 문제로 출제돼요. 준비되면 바로 시작할게요.</p>
+      </div>
+    );
+  }
+  return (
+    <div className={styles.generating} role="alert">
+      <p className={styles.generatingTitle}>{what}를 만들지 못했어요</p>
+      <p className={styles.generatingNote}>다시 만들어도 응시 횟수는 늘어나지 않아요.</p>
+      {retryError && <p className={styles.generatingError}>{retryError}</p>}
+      {jobId && (
+        <Button text={retrying ? '요청 중…' : '다시 만들기'} variant="primary" className={styles.navButton} onClick={retry} />
+      )}
+    </div>
+  );
 }
 
 function QuizSessionView({ quizSet, attemptId }) {
