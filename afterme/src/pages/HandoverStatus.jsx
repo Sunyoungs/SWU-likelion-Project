@@ -8,7 +8,7 @@ import FlagImg from '../assets/images/card_flag.svg';
 import WarningImg from '../assets/images/card_warning.svg';
 import CheckImg from '../assets/images/card_status.svg';
 import { fetchHandoverDetail, fetchHandoverStatus } from '../api/handoverApi';
-import { HANDOVER_STATUS } from '../utils/handoverFormat';
+import { HANDOVER_STATUS, ROLE } from '../utils/handoverFormat';
 import styles from './HandoverStatus.module.css';
 
 const TARGET_PATH = {
@@ -89,6 +89,14 @@ function HandoverStatus() {
 
   if (loading) return <p className={styles.message}>인수인계 현황을 불러오는 중...</p>;
   if (error || !project || !status) return <p className={styles.message}>{error}</p>;
+  if (project.myRole !== ROLE.PREDECESSOR) {
+    return (
+      <div className={styles.message}>
+        <p>인수인계 현황은 전임자만 확인할 수 있어요.</p>
+        <Button text="인수인계 목록으로" variant="white" onClick={() => navigate('/handovers')} />
+      </div>
+    );
+  }
 
   const base = `/handovers/${projectId}`;
   const { score, targetScore, missingItems, currentStage } = status;

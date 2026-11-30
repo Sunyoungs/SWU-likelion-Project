@@ -130,7 +130,7 @@ export const joinInvitation = (code) =>
 export const fetchDocumentView = async (projectId, versionId) => {
   if (USE_MOCK) {
     const res = await mockApi.getDocument(projectId, versionId);
-    return { documentId: res.documentId, version: normalizeVersion(res.version) };
+    return { documentId: res.documentId, taskId: res.taskId, version: normalizeVersion(res.version) };
   }
 
   const docs = toList(
@@ -148,7 +148,7 @@ export const fetchDocumentView = async (projectId, versionId) => {
     `/handovers/${projectId}/documents/${documentId}/versions/${targetVersionId}`,
     { skipErrorAlert: true }
   );
-  return { documentId, version: normalizeVersion(version) };
+  return { documentId, taskId: doc.taskId ?? null, version: normalizeVersion(version) };
 };
 
 // GET /handovers/{projectId}/documents/{documentId}/versions
@@ -305,7 +305,7 @@ export const fetchHandoverStatus = async (projectId) => {
     targetScore: completeness?.targetScore ?? completeness?.minCompletenessScore ?? 80,
     missingItems: (completeness?.missingItems ?? completeness?.items ?? []).map((m, i) => ({
       id: m.id ?? i,
-      target: m.target ?? m.category, // 'QNA' | 'TASK' | 'DOCUMENT' | 'QUIZ'
+      target: m.target ?? m.category,
       categoryLabel: m.categoryLabel ?? m.category ?? '',
       title: m.title ?? '',
       description: m.description ?? '',
@@ -320,5 +320,36 @@ export const fetchHandoverStatus = async (projectId) => {
     currentStage: completion?.currentStage
       ? { label: completion.currentStage.label, done: Boolean(completion.currentStage.done) }
       : null,
+  };
+};
+
+// PATCH /handovers/{projectId}/deadline  body: { deadline: 'YYYY-MM-DD' }
+export const extendDeadline = (projectId, deadline, resourceVersion) =>
+  USE_MOCK
+    ? mockApi.extendDeadline(projectId, deadline)
+    : axiosClient.patch(
+        `/handovers/${projectId}/deadline`,
+        { deadline, ...(resourceVersion != null && { resourceVersion }) },
+        { skipErrorAlert: true }
+      );
+
+// DELETE /handovers/{projectId}
+export const deleteHandover = (projectId) =>
+  USE_MOCK
+    ? mockApi.deleteHandover(projectId)
+    : axiosClient.delete(`/handovers/${projectId}`, { skipErrorAlert: true });
+
+// POST /handovers/{projectId}/tasks/{taskId}/attachments  (multipart/form-data, 필드명 'file' 가정)
+export const uploadTaskAttachment = async (projectId, taskId, file) => {
+  if (USE_MOCK) return mockApi.uploadAttachment(file);
+  const form = new FormData();
+  form.append('file', file);
+  const res = await axiosClient.post(`/handovers/${projectId}/tasks/${taskId}/attachments`, form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return {
+    attachmentId: res?.attachmentId ?? res?.id,
+    fileName: res?.fileName ?? res?.name ?? file.name,
+    size: res?.size ?? res?.fileSize ?? file.size,
   };
 };
