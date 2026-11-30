@@ -91,9 +91,12 @@ function QuizListView({ quiz }) {
 }
 
 // 다음 응시 안내: 응시 가능 시각이 지났으면 버튼을 활성화, 아니면 회색으로 둔다.
+// 제출하지 않은 응시가 있으면(next.ongoing) 그 회차를 이어서 풀도록 안내한다.
 function NextAttemptCard({ next, questionCount, passCount, onStart }) {
-  const available = daysUntil(next.availableAt) <= 0;
-  const when = available ? '지금' : `${formatDateWithWeekday(next.availableAt)} 부터`;
+  const available = next.ongoing || daysUntil(next.availableAt) <= 0;
+  const notice = next.ongoing
+    ? '풀던 퀴즈를 이어서 풀 수 있어요.'
+    : `${available ? '지금' : `${formatDateWithWeekday(next.availableAt)} 부터`} 응시할 수 있어요.`;
 
   return (
     <div className={styles.nextCard}>
@@ -105,7 +108,7 @@ function NextAttemptCard({ next, questionCount, passCount, onStart }) {
             <img src={StatsIcon} alt="" className={styles.statsIcon} />
           </span>
           <span>
-            {next.round}차 퀴즈 - {when} 응시할 수 있어요.
+            {next.round}차 퀴즈 - {notice}
           </span>
         </div>
 
@@ -133,7 +136,7 @@ function NextAttemptCard({ next, questionCount, passCount, onStart }) {
       </div>
 
       <Button
-        text={`${next.round}차 퀴즈 보기`}
+        text={next.ongoing ? `${next.round}차 퀴즈 이어서 풀기` : `${next.round}차 퀴즈 보기`}
         variant={available ? 'primary' : 'deactivate'}
         className={styles.cardButton}
         onClick={available ? onStart : undefined}

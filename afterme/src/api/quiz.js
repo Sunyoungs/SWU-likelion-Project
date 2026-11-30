@@ -1,6 +1,6 @@
 import axiosClient from './axiosClient';
 import { toTeamName } from './project';
-import { mockQuizPage, mockQuizSet, mockQuizGrading, mockQuizAttempt, mockQuizWeakAreas, mockTopics } from './mock-data';
+import { mockQuizPage, mockQuizHistory, mockQuizSet, mockQuizGrading, mockQuizAttempt, mockQuizWeakAreas, mockTopics } from './mock-data';
 
 // 퀴즈 API. 백엔드(SWU-likelion-BE quiz 모듈) 응답을 화면이 쓰는 모양으로 바꿔서 돌려준다.
 // 화면(pages/Quiz*.jsx)은 아래 "반환" 모양만 알면 되고, 서버 필드 이름은 이 파일 안에서만 다룬다.
@@ -12,8 +12,6 @@ import { mockQuizPage, mockQuizSet, mockQuizGrading, mockQuizAttempt, mockQuizWe
 // 지금 백엔드는 퀴즈를 만드는 AI 워커가 연결되지 않아 실제 퀴즈 세트가 없다. 연결되면 false로 바꾼다.
 export const USE_MOCK = false;
 
-const mockResponse = (data) => Promise.resolve(data);
-
 // 문제 유형 표기. 화면의 type 값('choice' | 'short')에 대응한다.
 export const TYPE_LABEL = { choice: '객관식', short: '단답형' };
 
@@ -24,10 +22,20 @@ export const questionTypeLabel = (q) => [TYPE_LABEL[q.type], q.category].filter(
 const SERVER_TYPE = { MULTIPLE_CHOICE: 'choice', SHORT_ANSWER: 'short' };
 const toType = (type) => SERVER_TYPE[type] ?? 'choice';
 
-// 재응시 대기(3일)처럼 지금은 응시할 수 없을 때 서버가 내려주는 오류인지
-export const isQuizConflict = (error) => error?.response?.data?.code === 'CONFLICT';
+// 지금은 응시를 시작할 수 없을 때 서버가 내려주는 오류(409)
+const errorCode = (error) => error?.response?.data?.code;
+// 재응시 대기(미통과 후 3일). 예전 서버는 같은 상황에 CONFLICT를 준다.
+export const isQuizRetryWait = (error) => ['QUIZ_RETRY_WAIT', 'CONFLICT'].includes(errorCode(error));
+// 최대 응시 횟수(3회)를 모두 썼을 때
+export const isQuizExhausted = (error) => errorCode(error) === 'QUIZ_ATTEMPTS_EXHAUSTED';
+// 재응시 문항을 아직 만드는 중일 때 (문항 조회·제출 시)
+export const isQuizGenerating = (error) =>
+  ['QUIZ_GENERATION_PENDING', 'QUIZ_GENERATION_FAILED'].includes(errorCode(error));
 // 후임자가 아니라서 응시·결과를 볼 수 없을 때
-export const isQuizForbidden = (error) => error?.response?.data?.code === 'FORBIDDEN';
+export const isQuizForbidden = (error) => errorCode(error) === 'FORBIDDEN';
+
+// 서버 문항 분류 → 화면 표기. 분류 없이 만들어진 예전 문항은 null이라 표기하지 않는다.
+const CATEGORY_LABEL = { SITUATIONAL: '상황형', KNOWLEDGE: '지식형' };
 
 // ---------- 팀 이름 ----------
 
@@ -43,11 +51,11 @@ const getTeamName = (projectId) =>
 
 // ---------- 서버 응답 → 화면 모양 ----------
 
-// 문제: { questionId, type, stem, options, topic } (결과 응답에는 sectionId도 있다)
+// 문제: { questionId, type, stem, options, topic, category } (결과 응답에는 sectionId도 있다)
 const normalizeQuestion = (q) => ({
   id: q.questionId,
   type: toType(q.type),
-  category: q.category ?? '', // 서버에 없음 (상황형/지식형)
+  category: CATEGORY_LABEL[q.category] ?? '',
   topicId: q.topic, // 서버는 영역 id 없이 이름(topic)만 준다. 이름을 id처럼 쓴다.
   topicName: q.topic,
   sectionId: q.sectionId ?? null, // 근거 문서 섹션 (해설의 '해당 섹션 다시 읽기')
@@ -55,11 +63,11 @@ const normalizeQuestion = (q) => ({
   options: q.options,
 });
 
-// 한 사람이 볼 수 있는 최대 응시 횟수 (기획: 1차 + 재응시 2번 = 3번)
-// TODO: 서버가 상한을 정하고 내려주면 그 값으로 교체
+// 한 사람이 볼 수 있는 최대 응시 횟수 (1차 + 재응시 2번 = 3번). 서버도 같은 상한을 쓴다.
+// 남은 횟수는 서버의 remainingAttempts를 쓰고, 이 값은 결과 화면에서 '다음 회차가 있는지'만 판단한다.
 export const MAX_ATTEMPTS = 3;
 
-// 응시 기록 한 건. 서버 목록 응답에 attempts가 생기면 쓴다.
+// 응시 기록 한 건: { attemptId, attemptNo, correctCount, totalCount, passed, submittedAt }
 // n차 = 서버의 attemptNo. 2차부터는 재응시다.
 const normalizeAttempt = (a) => ({
   attemptId: a.attemptId,
@@ -69,36 +77,49 @@ const normalizeAttempt = (a) => ({
   total: a.totalCount,
   passed: a.passed,
   submittedAt: a.submittedAt,
-  nextAllowedAt: a.nextAllowedAt ?? null,
 });
 
-// 다음 응시 안내 카드: 다음 회차(마지막 응시 + 1)와 응시 가능 일시.
-// 서버 규칙: 미통과면 제출 3일 뒤(nextAllowedAt)부터, 통과했으면(nextAllowedAt = null) 바로 다시 볼 수 있다.
-// 날짜는 서버 값을 그대로 쓰고 프론트에서 계산하지 않는다. 최대 응시 횟수를 다 쓰면 카드를 숨긴다.
-const toNextAttempt = (attempts) => {
-  const latest = attempts[0];
-  const round = (latest?.round ?? 0) + 1;
-  if (round > MAX_ATTEMPTS) return null;
-  return { round, availableAt: latest?.nextAllowedAt ?? new Date().toISOString() };
+// 다음 응시 안내 카드.
+// - 제출하지 않은 응시(ongoingAttempt)가 있으면 그 회차를 지금 이어서 풀 수 있다. (3회차 진행 중이면 남은 횟수가 0이어도)
+// - 남은 횟수가 없으면 카드를 숨긴다.
+// - 아니면 다음 회차를 nextAllowedAt(미통과 후 3일)부터, 값이 없으면 지금 응시할 수 있다.
+// 날짜는 서버 값을 그대로 쓰고 프론트에서 계산하지 않는다.
+const toNextAttempt = (history, attempts) => {
+  const now = new Date().toISOString();
+  if (history.ongoingAttempt) return { round: history.ongoingAttempt.attemptNo, availableAt: now, ongoing: true };
+  if (history.remainingAttempts <= 0) return null;
+  const round = (attempts[0]?.round ?? 0) + 1;
+  return { round, availableAt: history.nextAllowedAt ?? now, ongoing: false };
 };
 
-// 목록: { items: [{ quizSetId, versionId, passingScore, questionCount, attempts? }], page, size, ... }
-// items는 최신 퀴즈 세트가 앞.
-const normalizeQuizList = (page, teamName) => {
-  const items = page?.items ?? [];
-  return items.map((raw) => {
-    const attempts = (raw.attempts ?? []).map(normalizeAttempt);
-    return {
-      id: raw.quizSetId,
-      versionId: raw.versionId,
-      questionCount: raw.questionCount,
-      passingScore: raw.passingScore,
-      teamName,
-      attempts,
-      nextAttempt: toNextAttempt(attempts),
-    };
-  });
+// 목록 응답의 퀴즈 세트 하나 + 그 세트의 내 응시 기록 → 화면 모양
+// history: { attempts: [AttemptSummary], nextAllowedAt, remainingAttempts, ongoingAttempt } | null
+// null이면(전임자처럼 응시 기록을 볼 수 없는 사람) 기록과 다음 응시 카드 없이 보여 준다.
+const normalizeQuiz = (raw, history, teamName) => {
+  // 서버는 오래된 응시가 앞. 화면은 최신 응시가 앞.
+  const attempts = (history?.attempts ?? []).map(normalizeAttempt).reverse();
+  return {
+    id: raw.quizSetId,
+    versionId: raw.versionId,
+    questionCount: raw.questionCount,
+    passingScore: raw.passingScore,
+    teamName,
+    attempts,
+    remainingAttempts: history?.remainingAttempts ?? 0,
+    nextAttempt: history ? toNextAttempt(history, attempts) : null,
+  };
 };
+
+// 내 응시 기록 조회 (후임자만)
+// GET /handovers/{projectId}/quizzes/{quizSetId}/attempts
+// 후임자가 아니면 403 → null을 돌려주고 목록은 그대로 보여 준다.
+const getAttemptHistory = (projectId, quizSetId) =>
+  axiosClient
+    .get(`/handovers/${projectId}/quizzes/${quizSetId}/attempts`, { skipErrorAlert: true })
+    .catch((error) => {
+      if (isQuizForbidden(error)) return null;
+      throw error;
+    });
 
 // 채점 결과: Result { attemptId, attemptNo?, correctCount, totalCount, score, passingScore, passed,
 //   submittedAt, nextAllowedAt, versionId, questions: [QuestionResult], topics: [TopicResult] }
@@ -107,7 +128,7 @@ const normalizeResult = (raw, teamName) => {
   return {
     teamName,
     passingScore: raw.passingScore,
-    attempt: raw.attemptNo ?? null, // 서버 결과 응답에 없음
+    attempt: raw.attemptNo ?? null, // n회차
     submittedAt: raw.submittedAt,
     retakeAt: raw.nextAllowedAt ?? null, // 통과하면 null → 재응시 영역을 숨긴다
     correctCount: raw.correctCount,
@@ -139,29 +160,60 @@ const normalizeResult = (raw, teamName) => {
 
 // ---------- API ----------
 
-// 퀴즈 목록 조회
-// GET /handovers/{projectId}/quizzes?page=0&size=20
+// 퀴즈 목록 조회: 퀴즈 세트 목록 + 세트마다 내 응시 기록
+// GET /handovers/{projectId}/quizzes?page=0&size=20, GET /handovers/{projectId}/quizzes/{quizSetId}/attempts
 // 반환: [{
-//   id, versionId, questionCount, passingScore, teamName,
-//   attempts: [{ attemptId, round, retake, score, total, passed, submittedAt }],  // 최신 응시가 앞
-//   nextAttempt: { round, availableAt } | null,                                   // 응시 횟수를 다 쓰면 null
+//   id, versionId, questionCount, passingScore, teamName, remainingAttempts,
+//   attempts: [{ attemptId, round, retake, score, total, passed, submittedAt }],  // 제출한 응시만, 최신이 앞
+//   nextAttempt: { round, availableAt, ongoing } | null,                          // 더 응시할 수 없으면 null
 // }]
 export async function getQuizList(projectId) {
-  if (USE_MOCK) return normalizeQuizList(mockQuizPage, mockQuizSet.teamName);
+  if (USE_MOCK) {
+    return mockQuizPage.items.map((raw) => normalizeQuiz(raw, mockQuizHistory, mockQuizSet.teamName));
+  }
   const [page, teamName] = await Promise.all([
     axiosClient.get(`/handovers/${projectId}/quizzes`, { params: { page: 0, size: 20 } }),
     getTeamName(projectId),
   ]);
-  return normalizeQuizList(page, teamName);
+  const items = page?.items ?? [];
+  const histories = await Promise.all(items.map((raw) => getAttemptHistory(projectId, raw.quizSetId)));
+  return items.map((raw, i) => normalizeQuiz(raw, histories[i], teamName));
 }
 
+// 응시 문항 준비 상태. 1회차는 바로 READY. 2·3회차는 서버가 AI로 새 문항을 만드는 동안
+// QUEUED / RUNNING이고, 실패하면 FAILED다.
+export const QUESTION_STATUS = { READY: 'READY', FAILED: 'FAILED' };
+
 // 퀴즈 응시 시작. 응시(attempt)를 만들고 attemptId를 발급한다.
-// 제출하지 않은 응시가 있으면 서버가 그 응시를 그대로 돌려준다. 재응시 대기 중이면 409 CONFLICT.
+// 제출하지 않은 응시가 있으면 서버가 그 응시를 그대로 돌려준다.
+// 재응시 대기 중이면 409 QUIZ_RETRY_WAIT, 3회를 모두 쓰면 409 QUIZ_ATTEMPTS_EXHAUSTED.
 // POST /handovers/{projectId}/quizzes/{quizSetId}/attempts
-// 반환: { attemptId, attemptNo, passingScore, startedAt }
-export function startAttempt(projectId, quizSetId) {
-  if (USE_MOCK) return mockResponse({ attemptId: mockQuizAttempt.attemptId, attemptNo: mockQuizAttempt.attempt });
-  return axiosClient.post(`/handovers/${projectId}/quizzes/${quizSetId}/attempts`, null, { skipErrorAlert: true });
+// 반환: { attemptId, attemptNo, status, generationJobId }
+//   - status: 'READY'(문항 조회 가능) | 'QUEUED' | 'RUNNING' | 'FAILED'
+//   - generationJobId: 2·3회차 문항 생성 작업 id ('quiz-12'). 1회차는 null
+export async function startAttempt(projectId, quizSetId) {
+  if (USE_MOCK) return { attemptId: mockQuizAttempt.attemptId, attemptNo: mockQuizAttempt.attempt, status: 'READY', generationJobId: null };
+  const raw = await axiosClient.post(`/handovers/${projectId}/quizzes/${quizSetId}/attempts`, null, { skipErrorAlert: true });
+  return {
+    attemptId: raw.attemptId,
+    attemptNo: raw.attemptNo,
+    status: raw.status ?? QUESTION_STATUS.READY,
+    generationJobId: raw.generationJobId ?? null,
+  };
+}
+
+// 재응시 문항 생성 작업 상태 조회 (AI 작업 공통 API)
+// GET /handovers/{projectId}/ai-jobs/{jobId}
+// 반환: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'
+export async function getGenerationStatus(projectId, jobId) {
+  const job = await axiosClient.get(`/handovers/${projectId}/ai-jobs/${jobId}`, { skipErrorAlert: true });
+  return job.status;
+}
+
+// 실패한 문항 생성 작업 다시 시도. 응시 횟수는 더 쓰지 않는다.
+// POST /handovers/{projectId}/ai-jobs/{jobId}/retries (202)
+export function retryGeneration(projectId, jobId) {
+  return axiosClient.post(`/handovers/${projectId}/ai-jobs/${jobId}/retries`, null, { skipErrorAlert: true });
 }
 
 // 응시 문항 조회. 정답과 해설은 포함하지 않는다.
