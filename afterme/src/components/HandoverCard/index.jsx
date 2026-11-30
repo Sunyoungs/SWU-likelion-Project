@@ -7,6 +7,7 @@ import StatusBadge from '../StatusBadge';
 import cardMenu from '../../assets/images/card_menu.svg';
 import cardCheck from '../../assets/images/card_check.svg';
 import { ROLE, HANDOVER_STATUS, QUIZ_STATUS, formatPeriod, getDdayBadge, isCompletenessMet } from '../../utils/handoverFormat';
+import { DELETE_SUPPORTED } from '../../api/handoverApi';
 import styles from './HandoverCard.module.css';
 
 const HandoverCard = ({ item, selected, onSelect, onComplete, onExtend, onDelete, onInvite }) => {
@@ -28,7 +29,7 @@ const HandoverCard = ({ item, selected, onSelect, onComplete, onExtend, onDelete
   const menuItems = [
     { label: '후임자 초대하기', onClick: onInvite },
     { label: '기간 연장하기', onClick: () => onExtend(item), hidden: isCompleted },
-    { label: '삭제', onClick: () => onDelete(item), danger: true },
+    { label: '삭제', onClick: () => onDelete(item), danger: true, hidden: !DELETE_SUPPORTED },
   ].filter((m) => !m.hidden);
 
   useEffect(() => {

@@ -1,9 +1,11 @@
 import axiosClient from './axiosClient';
 import { mockApi } from './handoverMock';
 
-// 백엔드 연결 전에는 true → 목업 데이터로 화면 확인
-// 백엔드 연결 후에는 false 로 바꿔 주세요.
-export const USE_MOCK = true;
+// 목업 데이터로 화면만 확인하고 싶으면 .env에 REACT_APP_USE_MOCK=true
+export const USE_MOCK = process.env.REACT_APP_USE_MOCK === 'true';
+
+// 인수인계 삭제 API(DELETE /handovers/{projectId})가 아직 백엔드에 없다. 생기면 true로 바꾼다.
+export const DELETE_SUPPORTED = USE_MOCK;
 
 const toList = (res) => (Array.isArray(res) ? res : res?.items ?? res?.content ?? []);
 
@@ -27,6 +29,8 @@ export const normalizeHandover = (raw = {}) => ({
   organizationId: raw.organizationId,
   title: raw.title ?? raw.projectName ?? '',
   roleName: raw.roleName ?? '',
+  affiliationName: raw.affiliationName ?? '', // 소속(팀) 이름
+  organizationName: raw.organizationName ?? '',
   myRole: pickMyRole(raw), // 'PREDECESSOR' | 'SUCCESSOR'
   myRoles: raw.myRoles ?? (raw.myRole ? [raw.myRole] : []),
   status: raw.status ?? 'IN_PROGRESS', // 'IN_PROGRESS' | 'COMPLETED' (백엔드 enum 확인 필요)
@@ -39,11 +43,20 @@ export const normalizeHandover = (raw = {}) => ({
   predecessor: findParticipant(raw, 'PREDECESSOR'),
   successor: findParticipant(raw, 'SUCCESSOR'),
   completenessScore: toScore(raw.completeness ?? raw.completenessScore),
-  // ↓ 아래 3개는 현재 명세서 응답에 없음 → 백엔드 추가 전까지 기본값
-  minCompletenessScore: raw.minCompletenessScore ?? raw.completeness?.minScore ?? 80,
+  // ↓ 아래 3개는 현재 명세서 응답에 없음 (백엔드 요청 2-3) → 추가 전까지 기본값
+  minCompletenessScore: raw.minimumCompleteness ?? raw.minCompletenessScore ?? 80,
   quizStatus: raw.quizStatus ?? 'NOT_TAKEN', // 'NOT_TAKEN' | 'PASSED' | 'FAILED'
-  quizCutline: raw.quizCutline ?? 70,
+  quizCutline: raw.quizPassingScore ?? raw.quizCutline ?? 70,
   resourceVersion: raw.resourceVersion,
+});
+
+// 업무 첨부: OpenAPI 응답 { id, originalFilename, contentType, sizeBytes, createdAt }
+const normalizeAttachment = (a = {}) => ({
+  attachmentId: a.attachmentId ?? a.id,
+  fileName: a.originalFilename ?? a.fileName ?? a.name ?? '',
+  size: a.sizeBytes ?? a.size ?? a.fileSize ?? 0,
+  contentType: a.contentType ?? '',
+  taskId: a.taskId ?? null,
 });
 
 const normalizeVersionMeta = (raw = {}) => ({
@@ -69,11 +82,7 @@ export const normalizeVersion = (raw = {}) => ({
       multiline: Boolean(f.multiline),
       values: Array.isArray(f.values) ? f.values : [f.value ?? ''],
     })),
-    attachments: (s.attachments ?? []).map((a) => ({
-      attachmentId: a.attachmentId ?? a.id,
-      fileName: a.fileName ?? a.name ?? '',
-      size: a.size ?? a.fileSize ?? 0,
-    })),
+    attachments: (s.attachments ?? []).map(normalizeAttachment),
   })),
 });
 
@@ -104,7 +113,7 @@ export const fetchHandoverDetail = async (projectId) => {
 export const completeHandover = (projectId) =>
   USE_MOCK
     ? mockApi.completeHandover(projectId)
-    : axiosClient.post(`/handovers/${projectId}/completion`);
+    : axiosClient.post(`/handovers/${projectId}/completion`, null, { skipErrorAlert: true });
 
 
 // POST /handovers-invitations/verify  body: { code }
@@ -112,11 +121,13 @@ export const verifyInvitationCode = async (code) => {
   const res = USE_MOCK
     ? await mockApi.verifyInvitation(code)
     : await axiosClient.post('/handovers-invitations/verify', { code }, { skipErrorAlert: true });
+  // OpenAPI 응답: { organizationId, projectId, projectTitle, roleName } / 노션 명세: { organizationId, organizationName }
   return {
     organizationId: res?.organizationId,
-    organizationName: res?.organizationName ?? '',
+    projectId: res?.projectId,
+    organizationName: res?.organizationName || res?.projectTitle || '',
     role: res?.role ?? 'SUCCESSOR',
-    teamName: res?.roleName ?? res?.teamName ?? '', // 명세서에 없음 → 없으면 '역할 : 후임자'만 표시
+    teamName: res?.roleName ?? res?.teamName ?? '', // 없으면 '역할 : 후임자'만 표시
   };
 };
 
@@ -192,14 +203,38 @@ export const updateDocumentDraft = (projectId, documentId, versionId, body) =>
         body
       );
 
-// GET /handovers/{projectId}/attachments/{attachmentId}/download-url
-export const getAttachmentDownloadUrl = async (projectId, attachmentId) => {
-  if (USE_MOCK) return { url: null, expiresAt: null };
-  const res = await axiosClient.get(
-    `/handovers/${projectId}/attachments/${attachmentId}/download-url`,
-    { skipErrorAlert: true }
-  );
-  return { url: res?.downloadUrl ?? res?.url ?? null, expiresAt: res?.expiresAt ?? null };
+// 업무 첨부 열기
+// GET /handovers/{projectId}/tasks/{taskId}/attachments/{attachmentId} → 파일 바이트
+// 토큰이 있어야 받을 수 있어서, 파일을 받아 브라우저 임시 주소로 새 탭에 연다.
+// 팝업 차단을 피하려고 클릭하는 순간 새 탭을 먼저 연 뒤, 파일이 오면 그 탭에 띄운다.
+// (노션의 download-url 발급 API는 OpenAPI에 없어 직접 다운로드 방식을 쓴다)
+export const openTaskAttachment = async (projectId, taskId, attachment) => {
+  if (USE_MOCK) {
+    alert('목업 모드에서는 파일을 내려받을 수 없어요.');
+    return;
+  }
+  const tab = window.open('', '_blank');
+  try {
+    const blob = await axiosClient.get(
+      `/handovers/${projectId}/tasks/${taskId}/attachments/${attachment.attachmentId}`,
+      { responseType: 'blob', skipErrorAlert: true }
+    );
+    const url = URL.createObjectURL(new Blob([blob], { type: attachment.contentType || blob.type }));
+    if (tab) tab.location.href = url;
+    setTimeout(() => URL.revokeObjectURL(url), 60 * 1000);
+  } catch (err) {
+    tab?.close();
+    throw err;
+  }
+};
+
+// GET /handovers/{projectId}/tasks/{taskId}/attachments → 업무에 올린 첨부 목록
+export const fetchTaskAttachments = async (projectId, taskId) => {
+  if (USE_MOCK) return [];
+  const res = await axiosClient.get(`/handovers/${projectId}/tasks/${taskId}/attachments`, {
+    skipErrorAlert: true,
+  });
+  return toList(res).map((a) => ({ ...normalizeAttachment(a), taskId }));
 };
 
 // GET .../documents/{documentId}/versions — 버전 카드용 (작성자 · 설명 포함)
@@ -291,8 +326,58 @@ export const searchDocument = async ({ projectId, keyword, sections = [] }) => {
   return results;
 };
 
-// GET /handovers/{projectId}/completeness + GET /handovers/{projectId}/completion
-export const fetchHandoverStatus = async (projectId) => {
+// 완성도 미충족 항목(unmet[].code) → 화면 표시.
+// TODO(BE 요청 2-11): 코드 목록·문구·배점을 받으면 UNMET_META를 채운다. 모르는 코드는 코드에 든 단어로 분류한다.
+const UNMET_META = {
+  // 예) MISSING_REQUIRED_TASK: { target: 'TASK', categoryLabel: '업무', title: '필수 업무 미등록', description: '', points: 0 },
+};
+
+const guessTarget = (code) => {
+  const c = String(code ?? '').toUpperCase();
+  if (c.includes('QUESTION') || c.includes('QNA')) return 'QNA';
+  if (c.includes('QUIZ')) return 'QUIZ';
+  if (c.includes('TASK') || c.includes('INTERVIEW') || c.includes('ANSWER')) return 'TASK';
+  return 'DOCUMENT';
+};
+const TARGET_LABEL = { QNA: 'Q&A', QUIZ: '퀴즈', TASK: '업무', DOCUMENT: '인수인계서' };
+
+const normalizeUnmet = (u, i) => {
+  const meta = UNMET_META[u.code] ?? {};
+  const target = meta.target ?? guessTarget(u.code);
+  return {
+    id: `${u.code}-${u.targetId ?? u.userId ?? i}`,
+    target,
+    categoryLabel: meta.categoryLabel ?? TARGET_LABEL[target],
+    title: meta.title ?? u.code ?? '',
+    description: meta.description ?? '',
+    points: meta.points ?? 0,
+    actionLabel: '작성하러 가기',
+  };
+};
+
+// GET /completion 응답과 프로젝트 정보로 타임라인을 만든다.
+// TODO(BE 요청 2-12): 서버가 milestones를 내려주면 그 값을 쓴다.
+const buildMilestones = (completion, project) =>
+  [
+    { key: 'start', label: '시작', date: project?.createdAt ?? project?.startDate },
+    { key: 'requested', label: '완료 요청', date: completion?.approval?.requestedAt },
+    { key: 'approved', label: '승인', date: completion?.approval?.approvedAt ?? completion?.completedAt },
+    { key: 'deadline', label: '마감', date: project?.deadline },
+  ].filter((m) => m.date);
+
+const buildCurrentStage = (completion, completeness) => {
+  if (!completion) return null;
+  if (String(completion.projectStatus).toUpperCase() === 'COMPLETED' || completion.completedAt) {
+    return { label: '인수인계 완료', done: true };
+  }
+  const quizzes = completeness?.evidence?.quizzes ?? completion.readiness?.evidence?.quizzes ?? [];
+  const passed = quizzes.some((q) => q.passed);
+  return { label: passed ? '후임자 퀴즈 통과' : '후임자 퀴즈 진행 전', done: passed };
+};
+
+// GET /handovers/{projectId}/completeness (Evaluation) + GET /handovers/{projectId}/completion (Details)
+// project: fetchHandoverDetail 결과 (타임라인의 시작일·마감일에 사용)
+export const fetchHandoverStatus = async (projectId, project) => {
   const [completeness, completion] = USE_MOCK
     ? await Promise.all([mockApi.getCompleteness(projectId), mockApi.getCompletion(projectId)])
     : await Promise.all([
@@ -300,38 +385,42 @@ export const fetchHandoverStatus = async (projectId) => {
         axiosClient.get(`/handovers/${projectId}/completion`),
       ]);
 
+  // 목업은 화면용 모양(missingItems, milestones)을 그대로 준다
+  if (USE_MOCK) {
+    return {
+      score: completeness?.score ?? 0,
+      targetScore: completeness?.targetScore ?? 80,
+      missingItems: completeness?.missingItems ?? [],
+      milestones: completion?.milestones ?? [],
+      currentStage: completion?.currentStage ?? null,
+    };
+  }
+
   return {
-    score: completeness?.score ?? completeness?.completenessScore ?? 0,
-    targetScore: completeness?.targetScore ?? completeness?.minCompletenessScore ?? 80,
-    missingItems: (completeness?.missingItems ?? completeness?.items ?? []).map((m, i) => ({
-      id: m.id ?? i,
-      target: m.target ?? m.category,
-      categoryLabel: m.categoryLabel ?? m.category ?? '',
-      title: m.title ?? '',
-      description: m.description ?? '',
-      points: m.points ?? 0,
-      actionLabel: m.actionLabel ?? '작성하러 가기',
-    })),
-    milestones: (completion?.milestones ?? []).map((m, i) => ({
-      key: m.key ?? `m-${i}`,
-      label: m.label ?? '',
-      date: m.date,
-    })),
-    currentStage: completion?.currentStage
-      ? { label: completion.currentStage.label, done: Boolean(completion.currentStage.done) }
-      : null,
+    score: completeness?.score ?? 0,
+    targetScore:
+      completeness?.minimumCompleteness ?? completion?.criteria?.minimumCompleteness ?? 80,
+    missingItems: (completeness?.unmet ?? []).map(normalizeUnmet),
+    milestones: completion?.milestones ?? buildMilestones(completion, project),
+    currentStage: buildCurrentStage(completion, completeness),
   };
 };
 
-// PATCH /handovers/{projectId}/deadline  body: { deadline: 'YYYY-MM-DD' }
-export const extendDeadline = (projectId, deadline, resourceVersion) =>
-  USE_MOCK
-    ? mockApi.extendDeadline(projectId, deadline)
-    : axiosClient.patch(
-        `/handovers/${projectId}/deadline`,
-        { deadline, ...(resourceVersion != null && { resourceVersion }) },
-        { skipErrorAlert: true }
-      );
+// PATCH /handovers/{projectId}/deadline
+// 요청: { deadline: 'YYYY-MM-DD', reason, expectedVersion } (expectedVersion = 프로젝트 resourceVersion)
+// 목록 응답에는 resourceVersion이 없어서, 주지 않으면 상세를 먼저 조회해 최신 버전을 쓴다.
+// 실패: 403 관리자 아님 / 409 완료 상태·버전 충돌 / 400 기존보다 앞 날짜 등
+export const extendDeadline = async (projectId, { deadline, reason, expectedVersion }) => {
+  if (USE_MOCK) return mockApi.extendDeadline(projectId, deadline);
+  const version =
+    expectedVersion ??
+    (await axiosClient.get(`/handovers/${projectId}`, { skipErrorAlert: true }))?.resourceVersion;
+  return axiosClient.patch(
+    `/handovers/${projectId}/deadline`,
+    { deadline, reason, expectedVersion: version },
+    { skipErrorAlert: true }
+  );
+};
 
 // DELETE /handovers/{projectId}
 export const deleteHandover = (projectId) =>
@@ -339,17 +428,23 @@ export const deleteHandover = (projectId) =>
     ? mockApi.deleteHandover(projectId)
     : axiosClient.delete(`/handovers/${projectId}`, { skipErrorAlert: true });
 
-// POST /handovers/{projectId}/tasks/{taskId}/attachments  (multipart/form-data, 필드명 'file' 가정)
+// POST /handovers/{projectId}/tasks/{taskId}/attachments  (multipart/form-data, 파트 이름 'file')
+// 응답: { id, originalFilename, contentType, sizeBytes, createdAt }
+// axiosClient 기본 Content-Type이 application/json이라, 지정하지 않으면 axios가 FormData를 JSON으로 바꿔 보낸다.
+// 'multipart/form-data'로 지정하면 브라우저가 boundary를 붙인 값으로 바꿔 보낸다.
 export const uploadTaskAttachment = async (projectId, taskId, file) => {
   if (USE_MOCK) return mockApi.uploadAttachment(file);
   const form = new FormData();
   form.append('file', file);
   const res = await axiosClient.post(`/handovers/${projectId}/tasks/${taskId}/attachments`, form, {
     headers: { 'Content-Type': 'multipart/form-data' },
+    skipErrorAlert: true,
   });
+  const a = normalizeAttachment(res);
   return {
-    attachmentId: res?.attachmentId ?? res?.id,
-    fileName: res?.fileName ?? res?.name ?? file.name,
-    size: res?.size ?? res?.fileSize ?? file.size,
+    ...a,
+    taskId,
+    fileName: a.fileName || file.name,
+    size: a.size || file.size,
   };
 };

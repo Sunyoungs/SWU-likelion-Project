@@ -12,6 +12,7 @@ import arrowDown from '../assets/images/card_arrowDown.svg';
 import Empty from '../assets/images/list_empty.svg';
 import { fetchHandovers, completeHandover, extendDeadline, deleteHandover } from '../api/handoverApi';
 import { ROLE, HANDOVER_STATUS } from '../utils/handoverFormat';
+import { submitErrorMessage } from '../utils/apiError';
 import styles from './HandoverList.module.css';
 
 const FILTERS = [
@@ -278,12 +279,20 @@ function HandoverList() {
       await completeHandover(item.projectId);
       await loadHandovers();
     } catch (err) {
-      if (err?.response?.data?.code === 'CONFLICT') alert(err.response.data.message);
+      const message = submitErrorMessage(err, {
+        conflict: err?.response?.data?.message ?? '아직 완료 요건을 충족하지 못했어요.',
+        forbidden: '이 인수인계의 전임자만 완료 처리할 수 있어요.',
+      });
+      if (message) alert(message);
     }
   };
 
-  const handleExtend = async (deadline) => {
-    await extendDeadline(extendTarget.projectId, deadline, extendTarget.resourceVersion);
+  const handleExtend = async (deadline, reason) => {
+    await extendDeadline(extendTarget.projectId, {
+      deadline,
+      reason,
+      expectedVersion: extendTarget.resourceVersion,
+    });
     setExtendTarget(null);
     await loadHandovers();
   };

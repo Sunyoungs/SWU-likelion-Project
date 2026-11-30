@@ -56,17 +56,51 @@ const TYPE_MAP = {
   DEADLINE_IMMINENT: 'deadline',
   INVITATION: 'invite',
   INVITE: 'invite',
+  QUESTION_CREATED: 'question',
+  REPLY_CREATED: 'answer',
+  QUIZ_AVAILABLE: 'quiz',
 };
+
+/*
+ * 알림의 연결 대상(target) → 이동할 화면 경로
+ * 노션 명세: data.target = 연결 대상 정보. 정확한 구조는 백엔드 확인 중(요청 1-10)이라
+ * 문자열(경로)과 객체({ projectId, threadId, documentId, versionId, quizSetId }) 모두 받는다.
+ */
+function toLink(raw, type) {
+  const target = raw.target;
+  if (typeof target === 'string') return target.startsWith('/') ? target : null;
+  const t = target ?? {};
+  const projectId = t.projectId ?? raw.projectId;
+  if (!projectId) return raw.link ?? raw.targetUrl ?? null;
+
+  const base = `/handovers/${projectId}`;
+  if (t.threadId) return `${base}/questions/${t.threadId}`;
+  if (t.quizSetId) return `${base}/quizzes`;
+  if (t.versionId) return `${base}/documents?versionId=${t.versionId}`;
+  switch (type) {
+    case 'question':
+    case 'answer':
+      return `${base}/questions`;
+    case 'quiz':
+      return `${base}/quizzes`;
+    case 'deadline':
+      return `${base}/status`;
+    default:
+      return `${base}/documents`;
+  }
+}
 
 function toNotification(raw) {
   const rawType = String(raw.type ?? raw.notificationType ?? '').toUpperCase();
+  const type = TYPE_MAP[rawType] ?? 'question';
   return {
     id: raw.notificationId ?? raw.id,
-    type: TYPE_MAP[rawType] ?? 'question',
+    type,
     message: raw.message ?? raw.content ?? raw.title ?? '',
     createdAt: raw.createdAt ?? new Date().toISOString(),
-    isRead: Boolean(raw.isRead ?? raw.read ?? raw.readAt),
-    link: raw.link ?? raw.targetUrl ?? raw.url ?? null,
+    // 노션 명세: readAt(읽은 시각, 미열람이면 null)
+    isRead: raw.readAt != null || Boolean(raw.isRead ?? raw.read),
+    link: toLink(raw, type),
   };
 }
 

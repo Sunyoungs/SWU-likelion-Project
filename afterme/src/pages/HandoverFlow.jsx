@@ -28,16 +28,18 @@ export default function HandoverFlow({
   const [project, setProject] = useState(null);
   const [snapshot, setSnapshot] = useState(null);
   const [aiDraft, setAiDraft] = useState(null);
-  const [docMeta, setDocMeta] = useState({ documentId: null, versionId: null });
+  const [docMeta, setDocMetaState] = useState({ documentId: null, versionId: null });
+  const docMetaRef = useRef(docMeta);
+  const setDocMeta = useCallback((next) => {
+    docMetaRef.current = next;
+    setDocMetaState(next);
+  }, []);
   const [progress, setProgress] = useState({ done: 0, drafted: 0 });
   const [genError, setGenError] = useState(false);
 
   const alive = useRef(true);
-  /* 이미 등록한 후임자 (email -> 참여 코드). 공개 승인을 재시도해도 중복 등록되지 않게 해요. */
   const invited = useRef(new Map());
-  /* 초안 화면에서 추가로 올린 파일 중 업로드를 끝낸 File (snapshot.uploadedFiles가 없을 때만 사용) */
   const uploadedHere = useRef(new Set());
-  /* 버전 공개까지 끝났는지. 공개 승인을 재시도해도 다시 공개 요청을 보내지 않게 해요. */
   const published = useRef(false);
 
   useEffect(() => {
@@ -75,18 +77,20 @@ export default function HandoverFlow({
       let { documentId, versionId, draft } = generated;
       if (!documentId || !versionId) {
         const docs = await api.getDocuments(projectId);
-        const doc = docs[0];
+        const doc = docs.find((d) => String(d.taskId) === String(taskId)) ?? docs[0];
         documentId = documentId ?? doc?.documentId ?? doc?.id ?? null;
         versionId = versionId ?? doc?.latestVersionId ?? doc?.versionId ?? doc?.currentVersionId ?? null;
       }
 
-      if (documentId && versionId && Object.keys(draft ?? {}).length === 0) {
-        const versionRes = await api.getDocumentVersion(projectId, documentId, versionId);
-        draft = versionRes.draft;
+      let meta = { documentId, versionId, taskId, revision: 0, title: proj.title ?? '', sections: [] };
+      if (versionId) {
+        const res = await api.getDraft(projectId, taskId, versionId);
+        meta = { ...meta, documentId: documentId ?? res.documentId, revision: res.revision, title: res.title || meta.title, sections: res.sections };
+        if (Object.keys(res.draft).length > 0) draft = res.draft;
       }
 
       if (!alive.current) return;
-      setDocMeta({ documentId, versionId });
+      setDocMeta(meta);
       setAiDraft(draft ?? {});
       updateProgress({ done: 4 });
       await wait(300);
@@ -94,11 +98,10 @@ export default function HandoverFlow({
     } catch {
       if (alive.current) setGenError(true);
     }
-  }, [api]);
+  }, [api, setDocMeta]);
 
   const handleCreated = (data, snap) => {
     setSnapshot(snap);
-    // HandoverCreate에서 실제로 등록까지 끝난 후임자만 기억 (email -> 참여 코드)
     Object.entries(snap?.invitedCodes ?? {}).forEach(([email, code]) => invited.current.set(email, code));
 
     if (project) {
@@ -113,7 +116,6 @@ export default function HandoverFlow({
     .filter((s) => s.email.trim())
     .map((s) => ({ email: s.email.trim(), name: s.name.trim() }));
 
-  /* 초안 화면(5. 참고 자료)에서 새로 추가한 파일을 첫 번째 업무에 업로드 */
   const uploadNewFiles = async (projectId, files) => {
     const taskId = snapshot?.tasks?.[0]?.taskId;
     if (!taskId) return;
@@ -128,9 +130,22 @@ export default function HandoverFlow({
   const saveDraft = async (values, files) => {
     const projectId = project.projectId ?? project.id;
     await uploadNewFiles(projectId, files);
-    // 이미 공개한 버전은 수정 요청을 다시 보내지 않아요. (공개 후 수정은 새 버전으로 만들어야 해요)
-    if (docMeta.documentId && docMeta.versionId && !published.current) {
-      await api.updateDocumentVersion(projectId, docMeta.documentId, docMeta.versionId, values);
+    const meta = docMetaRef.current;
+    if (meta.taskId && meta.versionId && !published.current) {
+      const saved = await api.saveDraft(projectId, meta.taskId, meta.versionId, {
+        revision: meta.revision,
+        title: meta.title || project.title || '인수인계서',
+        values,
+        prevSections: meta.sections,
+      });
+      const next = {
+        ...meta,
+        documentId: meta.documentId ?? saved.documentId,
+        revision: saved.revision,
+        sections: saved.sections,
+      };
+      docMetaRef.current = next;
+      setDocMeta(next);
     }
     await onSaveDraft?.(projectId, values, files);
   };
@@ -140,16 +155,20 @@ export default function HandoverFlow({
 
     try {
       await saveDraft(values, files);
-
-      // 공개하는 순간 알림/이메일이 나가므로, 후임자를 먼저 등록한 뒤 공개해요.
-      // (HandoverCreate에서 아직 등록되지 않은 후임자만 등록)
       const pending = successors.filter((s) => !invited.current.has(s.email));
       if (pending.length > 0) {
-        await api.createInvitations(projectId, pending, (email, code) => invited.current.set(email, code));
+        await api.createInvitations(
+          projectId,
+          pending,
+          (email, code) => invited.current.set(email, code),
+          project.roleName
+        );
       }
 
-      if (docMeta.documentId && docMeta.versionId && !published.current) {
-        await api.publishDocumentVersion(projectId, docMeta.documentId, docMeta.versionId);
+      const meta = docMetaRef.current;
+      if (meta.documentId && meta.versionId && !published.current) {
+        const latest = await api.getProject(projectId);
+        await api.publishDocumentVersion(projectId, meta.documentId, meta.versionId, latest?.resourceVersion);
         published.current = true;
       }
     } catch (err) {

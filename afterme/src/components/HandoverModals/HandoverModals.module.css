@@ -62,6 +62,35 @@
   font-size: 12px;
   color: var(--gray-4);
 }
+.reasonField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 16px;
+}
+.reasonLabel {
+  font-size: 12px;
+  color: var(--gray-6);
+}
+.reasonInput {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 4px;
+  background-color: var(--blue-1);
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--gray-6);
+  resize: none;
+}
+.reasonInput::placeholder {
+  color: var(--gray-4);
+}
+.reasonInput:focus-visible {
+  outline: 2px solid var(--blue-6);
+  outline-offset: 1px;
+}
 .itemName {
   margin: 8px 0 0;
   overflow: hidden;

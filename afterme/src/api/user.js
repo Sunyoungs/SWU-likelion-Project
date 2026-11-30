@@ -20,3 +20,13 @@ export function getMe() {
 export function updateMe({ name }) {
   return axiosClient.patch('/users/me', { name }, { skipErrorAlert: true });
 }
+
+/**
+ * 회원 탈퇴
+ * DELETE /api/users/me · 로그인 필요
+ * 성공 204 (본문 없음)
+ * 실패 401 인증 실패 / 409 조직 소유권·보존 대상 때문에 즉시 탈퇴 불가
+ */
+export function deleteMe() {
+  return axiosClient.delete('/users/me', { skipErrorAlert: true });
+}

@@ -5,7 +5,7 @@ import userIcon from '../assets/images/icon-user.svg';
 import bellIcon from '../assets/images/icon-bell.svg';
 import toolIcon from '../assets/images/icon-tool.svg';
 import avatarImg from '../assets/images/profile-avatar.svg';
-import { getMe, updateMe } from '../api/user';
+import { deleteMe, getMe, updateMe } from '../api/user';
 import { clearTokens, logout } from '../api/auth';
 
 const NAME_MAX = 50; // API 명세: 필수, 공백만 불가, 최대 50자
@@ -189,8 +189,19 @@ export default function Mypage() {
       '정말 탈퇴하시겠어요?\n작성한 인수인계서와 Q&A는 동아리(조직)에 그대로 남아요.',
     );
     if (!ok) return;
-    // TODO: 여기에 회원 탈퇴 API 호출
-    navigate('/login');
+    try {
+      await deleteMe();
+      clearTokens();
+      navigate('/login');
+    } catch (err) {
+      const status = err?.response?.status;
+      if (status === 401) return; // 로그인 만료 → Layout이 공통 안내를 띄운다
+      if (status === 409) {
+        alert(err.response.data?.message ?? '조직 소유권이나 보존 대상 기록이 있어 지금은 탈퇴할 수 없어요. 관리자에게 문의해 주세요.');
+        return;
+      }
+      alert('탈퇴하지 못했어요. 잠시 후 다시 시도해 주세요.');
+    }
   };
 
   return (

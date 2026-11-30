@@ -1,4 +1,5 @@
 import axiosClient from './axiosClient';
+import { toTeamName } from './project';
 import { mockQuizPage, mockQuizHistory, mockQuizSet, mockQuizGrading, mockQuizAttempt, mockQuizWeakAreas, mockTopics } from './mock-data';
 
 // 퀴즈 API. 백엔드(SWU-likelion-BE quiz 모듈) 응답을 화면이 쓰는 모양으로 바꿔서 돌려준다.
@@ -45,7 +46,7 @@ const CATEGORY_LABEL = { SITUATIONAL: '상황형', KNOWLEDGE: '지식형' };
 const getTeamName = (projectId) =>
   axiosClient
     .get(`/handovers/${projectId}`, { skipErrorAlert: true })
-    .then((detail) => (detail?.roleName ?? '').trim().split(/\s+/)[0])
+    .then((detail) => toTeamName(detail))
     .catch(() => '');
 
 // ---------- 서버 응답 → 화면 모양 ----------

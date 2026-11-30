@@ -7,9 +7,10 @@ import axiosClient from './axiosClient';
 
 const ROLE = { PREDECESSOR: 'predecessor', SUCCESSOR: 'successor' };
 
-// 백엔드에는 팀(소속) 이름 필드가 따로 없다. 인수인계 생성 때 '소속 직책'을 합쳐 roleName으로 저장한다.
-// (HandoverCreate: roleName = `${org} ${role}` → '홍보팀 팀장') 그래서 roleName 앞 단어를 팀 이름으로 쓴다.
-const toTeamName = (roleName) => (roleName ?? '').trim().split(/\s+/)[0];
+// 팀(소속) 이름: 인수인계 생성 때 affiliationName으로 보낸다(HandoverCreate).
+// 예전에 만든 인수인계는 '소속 직책'을 합쳐 roleName에 저장했으므로('홍보팀 팀장') 그때는 roleName 앞 단어를 쓴다.
+export const toTeamName = (raw) =>
+  (raw?.affiliationName ?? '').trim() || (raw?.roleName ?? '').trim().split(/\s+/)[0];
 
 export async function getProjectInfo(projectId) {
   const raw = await axiosClient.get(`/handovers/${projectId}`, { skipErrorAlert: true });
@@ -21,5 +22,5 @@ export async function getProjectInfo(projectId) {
     const key = ROLE[p.role];
     if (key && !names[key]) names[key] = p.name;
   });
-  return { role, teamName: toTeamName(raw.roleName), names };
+  return { role, teamName: toTeamName(raw), names };
 }
