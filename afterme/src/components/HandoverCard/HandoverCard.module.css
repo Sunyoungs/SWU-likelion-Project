@@ -182,3 +182,9 @@
   cursor: default;
   pointer-events: none;
 }
+.menuDanger {
+  color: var(--pink-6);
+}
+.menuDanger:hover {
+  background-color: var(--pink-1);
+}

@@ -1,10 +1,10 @@
 .page {
   position: relative;
-  min-height: calc(100vh - 64px - 64px); /* 헤더 + contentArea 상하 패딩 */
+  min-height: calc(100vh - 64px - 64px);
 }
 .inner {
   max-width: 1080px;
-  padding-right: 24px; /* 왼쪽 92px는 Layout이 담당 */
+  padding-right: 24px;
 }
 .title {
   margin: 0;
@@ -49,36 +49,75 @@
   font-size: 13px;
   cursor: pointer !important;
 }
-.sortWrap {
+.sortRoot {
   position: relative;
-}
-.sort {
-  appearance: none;
+  width: 160px;
   height: 40px;
-  min-width: 140px;
-  padding: 0 40px 0 16px;
+}
+.sortBox {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 20;
+  overflow: hidden;
   border: 1px solid var(--gray-1);
-  border-radius: 10px;
+  border-radius: 12px;
   background-color: white;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.05);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06);
+  transition: box-shadow 0.15s ease;
+}
+.sortOpen .sortBox {
+  border-radius: 16px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.1);
+}
+.sortTrigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 38px;
+  padding: 0 14px 0 18px;
+  border: none;
+  background: none;
   font-family: inherit;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--gray-6);
   cursor: pointer;
 }
-.sort:focus-visible {
+.sortTrigger:focus-visible {
   outline: 2px solid var(--blue-6);
-  outline-offset: 2px;
+  outline-offset: -3px;
+  border-radius: 10px;
 }
-.sortIcon {
-  position: absolute;
-  top: 50%;
-  right: 14px;
-  display: flex;
-  color: var(--gray-3);
-  transform: translateY(-50%);
-  pointer-events: none;
+.sortArrow {
+  flex-shrink: 0;
+  transition: transform 0.2s ease;
+}
+.sortOpen .sortArrow {
+  transform: rotate(180deg);
+}
+.sortList {
+  margin: 0;
+  padding: 2px 12px 8px;
+  list-style: none;
+  outline: none;
+}
+.sortOption {
+  padding: 15px 6px;
+  border-bottom: 1px solid var(--blue-4);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--gray-6);
+  cursor: pointer;
+  transition: color 0.12s ease;
+}
+.sortOption:last-child {
+  border-bottom: none;
+}
+.sortOptionActive {
+  color: var(--blue-6);
 }
 .selectionBar {
   display: flex;
@@ -171,16 +210,4 @@
   display: flex;
   justify-content: center;
   padding-top: 110px;
-}
-.overlay {
-  position: absolute;
-  inset: -32px;
-  z-index: 10;
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding-top: 220px;
-  background-color: rgba(255, 255, 255, 0.45);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
 }

@@ -2,18 +2,15 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import Button from '../components/Button';
 import Tag from '../components/Tag';
+import Modal, { modalStyles } from '../components/Modal';
 import SearchImg from '../assets/images/document_search.svg';
 import WarningImg from '../assets/images/document_warning.svg';
 import FileImg from '../assets/images/document_file.svg';
 import DownloadImg from '../assets/images/document_download.svg';
 import ExternalImg from '../assets/images/document_external.svg';
-import {
-  fetchHandoverDetail,
-  fetchDocumentView,
-  recordDocumentRead,
-  getAttachmentDownloadUrl,
-  searchDocument,
-} from '../api/handoverApi';
+import UploadImg from '../assets/images/document_upload.svg';
+import InfoImg from '../assets/images/update_warning.svg';
+import { fetchHandoverDetail, fetchDocumentView, fetchDocumentVersions, recordDocumentRead, getAttachmentDownloadUrl, searchDocument, uploadTaskAttachment, createRevisionDraft, updateDocumentDraft } from '../api/handoverApi';
 import { ROLE } from '../utils/handoverFormat';
 import styles from './DocumentViewer.module.css';
 
@@ -23,6 +20,9 @@ const SEARCH_FILTERS = [
   { key: 'FILE', label: '첨부 파일' },
   { key: 'QNA', label: 'Q&A' },
 ];
+
+const MAX_FILE_SIZE = 10 * 1024 * 1024; 
+const ALLOWED_EXTENSIONS = ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'xlsx', 'xls', 'docx', 'doc', 'pptx', 'hwp', 'txt'];
 
 const formatFileSize = (bytes = 0) =>
   bytes >= 1024 * 1024
@@ -53,6 +53,24 @@ const makeSnippet = (text, keyword, radius = 40) => {
   const end = Math.min(value.length, idx + keyword.length + radius);
   return `${start > 0 ? '… ' : ''}${value.slice(start, end)}${end < value.length ? ' …' : ''}`;
 };
+
+const parseLabel = (label) => {
+  const m = /v?(\d+)\.(\d+)/.exec(label || '');
+  return m ? [Number(m[1]), Number(m[2])] : null;
+};
+const nextVersionLabel = (labels) => {
+  const parsed = labels
+    .map(parseLabel)
+    .filter(Boolean)
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const last = parsed[parsed.length - 1];
+  return last ? `v${last[0]}.${last[1] + 1}` : '새 버전';
+};
+
+const isFileSection = (section) => section.key === 'references' || section.attachments.length > 0;
+
+const serializeSections = (sections) =>
+  JSON.stringify(sections.map((s) => s.fields.map((f) => f.values.map((v) => v.trim()))));
 
 const Field = ({ field, editable, keyword, onChange, onAdd }) => {
   const labelId = `label-${field.key}`;
@@ -87,9 +105,15 @@ const Field = ({ field, editable, keyword, onChange, onAdd }) => {
           );
         })}
       </div>
-      {editable && !field.multiline && (
+      {editable && (
         <div className={styles.addRow}>
-          <button type="button" className={styles.addBtn} onClick={onAdd}>
+          <button
+            type="button"
+            className={`${styles.addBtn} ${field.multiline ? styles.addBtnMuted : ''}`}
+            onClick={onAdd}
+            disabled={field.multiline}
+            aria-label={`${field.label} 입력칸 추가`}
+          >
             추가
           </button>
         </div>
@@ -111,21 +135,32 @@ function DocumentViewer() {
 
   const [project, setProject] = useState(null);
   const [documentId, setDocumentId] = useState(null);
+  const [taskId, setTaskId] = useState(null);
   const [version, setVersion] = useState(null);
-  const [sections, setSections] = useState([]);
+  const [originalSections, setOriginalSections] = useState([]); 
+  const [sections, setSections] = useState([]); 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
 
   const [activeKey, setActiveKey] = useState(null);
   const [flashKey, setFlashKey] = useState(null);
 
   const [keywordInput, setKeywordInput] = useState('');
   const [keyword, setKeyword] = useState('');
-  const [searchResults, setSearchResults] = useState(null); 
+  const [searchResults, setSearchResults] = useState(null);
   const [searching, setSearching] = useState(false);
   const [searchFilter, setSearchFilter] = useState('ALL');
-  const [pendingScrollKey, setPendingScrollKey] = useState(null); 
+  const [pendingScrollKey, setPendingScrollKey] = useState(null);
   const searchSeqRef = useRef(0);
+
+  const [pendingFiles, setPendingFiles] = useState([]);
+  const [fileError, setFileError] = useState('');
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef(null);
+  const [updateModal, setUpdateModal] = useState(null);
+  const [updating, setUpdating] = useState(false);
+  const [updateError, setUpdateError] = useState('');
 
   const sectionRefs = useRef({});
   const isPredecessor = project?.myRole === ROLE.PREDECESSOR;
@@ -138,6 +173,8 @@ function DocumentViewer() {
       setLoading(true);
       setError('');
       setSearchResults(null);
+      setPendingFiles([]);
+      setFileError('');
       try {
         const [detail, view] = await Promise.all([
           fetchHandoverDetail(projectId),
@@ -151,7 +188,9 @@ function DocumentViewer() {
           return;
         }
         setDocumentId(view.documentId);
+        setTaskId(view.taskId ?? null);
         setVersion(view.version);
+        setOriginalSections(view.version.sections);
         setSections(view.version.sections);
         setActiveKey(view.version.sections[0]?.key ?? null);
         if (detail.myRole === ROLE.SUCCESSOR) {
@@ -173,7 +212,13 @@ function DocumentViewer() {
     return () => {
       cancelled = true;
     };
-  }, [projectId, versionIdParam]);
+  }, [projectId, versionIdParam, reloadKey]);
+
+  const isDirty = useMemo(
+    () =>
+      pendingFiles.length > 0 || serializeSections(sections) !== serializeSections(originalSections),
+    [sections, originalSections, pendingFiles]
+  );
 
   const sectionKeys = sections.map((s) => s.key).join('|');
   useEffect(() => {
@@ -217,7 +262,7 @@ function DocumentViewer() {
   }, [pendingScrollKey, isSearchMode, scrollToSection, flashSection]);
 
   const closeSearch = () => {
-    searchSeqRef.current += 1; 
+    searchSeqRef.current += 1;
     setSearching(false);
     setSearchResults(null);
     setKeyword('');
@@ -298,6 +343,92 @@ function DocumentViewer() {
 
   const addFieldValue = (sectionKey, fieldKey) =>
     updateField(sectionKey, fieldKey, (f) => ({ ...f, values: [...f.values, ''] }));
+
+  const addFiles = (fileList) => {
+    const files = Array.from(fileList ?? []);
+    if (!files.length) return;
+    const accepted = [];
+    const rejected = [];
+    files.forEach((file) => {
+      const ext = file.name.split('.').pop()?.toLowerCase();
+      if (!ALLOWED_EXTENSIONS.includes(ext)) rejected.push(`${file.name} (지원하지 않는 형식)`);
+      else if (file.size > MAX_FILE_SIZE) rejected.push(`${file.name} (10MB 초과)`);
+      else accepted.push({ id: `${file.name}-${file.size}-${Date.now()}-${Math.random()}`, file });
+    });
+    setPendingFiles((prev) => [...prev, ...accepted]);
+    setFileError(rejected.length ? `첨부할 수 없는 파일: ${rejected.join(', ')}` : '');
+  };
+
+  const removePendingFile = (id) => setPendingFiles((prev) => prev.filter((p) => p.id !== id));
+
+  const openFilePicker = () => fileInputRef.current?.click();
+
+  const handleConfirm = async () => {
+    if (!isPredecessor || !isDirty) {
+      navigate('/handovers');
+      return;
+    }
+    setUpdateError('');
+    if (version.status === 'DRAFT') {
+      setUpdateModal({ nextLabel: version.versionLabel });
+      return;
+    }
+    let labels = [version.versionLabel];
+    try {
+      const list = await fetchDocumentVersions(projectId, documentId);
+      labels = [...labels, ...list.map((v) => v.versionLabel)];
+    } catch {
+    }
+    setUpdateModal({ nextLabel: nextVersionLabel(labels) });
+  };
+
+  const handleUpdate = async () => {
+    if (updating) return;
+    if (pendingFiles.length > 0 && !taskId) {
+      setUpdateError('파일을 올릴 업무 정보를 찾지 못했어요. 새로고침 후 다시 시도해 주세요.');
+      return;
+    }
+
+    setUpdating(true);
+    setUpdateError('');
+    try {
+      const uploaded = [];
+      for (const { file } of pendingFiles) {
+        uploaded.push(await uploadTaskAttachment(projectId, taskId, file));
+      }
+
+      let targetVersionId = version.versionId;
+      if (version.status === 'PUBLISHED') {
+        const created = await createRevisionDraft(projectId, documentId);
+        targetVersionId = created?.versionId ?? created?.id;
+      }
+
+      const existingIds = sections.flatMap((s) => s.attachments.map((a) => a.attachmentId));
+      await updateDocumentDraft(projectId, documentId, targetVersionId, {
+        sections: sections.map((s) => ({
+          key: s.key,
+          fields: s.fields.map((f) => ({
+            key: f.key,
+            values: f.values.map((v) => v.trim()).filter(Boolean),
+          })),
+        })),
+        attachmentIds: [...existingIds, ...uploaded.map((a) => a.attachmentId)],
+      });
+
+      setUpdateModal(null);
+      if (String(targetVersionId) !== String(version.versionId)) {
+        navigate(`/handovers/${projectId}/documents?versionId=${targetVersionId}`, {
+          state: locationState,
+        });
+      } else {
+        setReloadKey((k) => k + 1);
+      }
+    } catch (err) {
+      setUpdateError(err?.response?.data?.message || '업데이트하지 못했어요. 잠시 후 다시 시도해 주세요.');
+    } finally {
+      setUpdating(false);
+    }
+  };
 
   const handleDownload = async (attachment) => {
     try {
@@ -395,11 +526,114 @@ function DocumentViewer() {
     </div>
   );
 
+  const renderFiles = (section) => {
+    const showUpload = isPredecessor && isFileSection(section);
+    const hasFiles = section.attachments.length > 0 || (showUpload && pendingFiles.length > 0);
+    return (
+      <>
+        {showUpload && (
+          <div
+            className={`${styles.dropzone} ${dragOver ? styles.dropzoneActive : ''}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              addFiles(e.dataTransfer.files);
+            }}
+          >
+            <p className={styles.dropText}>
+              <img src={UploadImg} alt="" width={22} height={22} />
+              파일을 여기로 끌어오거나,
+              <button type="button" className={styles.dropLink} onClick={openFilePicker}>
+                파일을 선택
+              </button>
+              해 첨부하세요.
+            </p>
+            <p className={styles.dropHint}>최대 10MB까지 첨부 가능 (PDF, PNG, JPG, JPEG, GIF, xlsx 등)</p>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              hidden
+              accept={ALLOWED_EXTENSIONS.map((e) => `.${e}`).join(',')}
+              onChange={(e) => {
+                addFiles(e.target.files);
+                e.target.value = '';
+              }}
+            />
+          </div>
+        )}
+        {showUpload && fileError && (
+          <p className={styles.fileError} role="alert">
+            {fileError}
+          </p>
+        )}
+
+        {hasFiles && (
+          <ul className={styles.files}>
+            {section.attachments.map((file) => (
+              <li key={file.attachmentId} className={styles.file}>
+                <span className={styles.fileIcon}>
+                  <img src={FileImg} alt="" width={20} height={20} />
+                </span>
+                <span className={styles.fileName}>
+                  <Highlight text={file.fileName} keyword={keyword} />
+                </span>
+                <span className={styles.fileSize}>{formatFileSize(file.size)}</span>
+                <button
+                  type="button"
+                  className={styles.downloadBtn}
+                  onClick={() => handleDownload(file)}
+                  aria-label={`${file.fileName} 다운로드`}
+                >
+                  <img src={DownloadImg} alt="" width={20} height={20} />
+                </button>
+              </li>
+            ))}
+            {showUpload &&
+              pendingFiles.map(({ id, file }) => (
+                <li key={id} className={`${styles.file} ${styles.filePending}`}>
+                  <span className={styles.fileIcon}>
+                    <img src={FileImg} alt="" width={20} height={20} />
+                  </span>
+                  <span className={styles.fileName}>{file.name}</span>
+                  <span className={styles.fileSize}>{formatFileSize(file.size)}</span>
+                  <span className={styles.newBadge}>새 파일</span>
+                  <button
+                    type="button"
+                    className={styles.removeBtn}
+                    onClick={() => removePendingFile(id)}
+                    aria-label={`${file.name} 첨부 취소`}
+                  >
+                    삭제
+                  </button>
+                </li>
+              ))}
+          </ul>
+        )}
+
+        {showUpload && (
+          <div className={styles.addRow}>
+            <button type="button" className={styles.addBtn} onClick={openFilePicker}>
+              추가
+            </button>
+          </div>
+        )}
+      </>
+    );
+  };
+
   return (
     <div className={styles.page}>
       <header className={styles.header}>
         <h1 className={styles.title}>{title} 인수인계서</h1>
-        <p className={styles.subtitle}>{title} 인수인계서입니다. 자료를 확인해 보세요.</p>
+        <p className={styles.subtitle}>
+          {title} 인수인계서입니다. {isPredecessor ? '내용을 확인하고 수정해 보세요.' : '자료를 확인해 보세요.'}
+        </p>
       </header>
 
       <div className={styles.layout}>
@@ -411,7 +645,7 @@ function DocumentViewer() {
               value={keywordInput}
               onChange={(e) => {
                 setKeywordInput(e.target.value);
-                if (!e.target.value.trim()) closeSearch(); 
+                if (!e.target.value.trim()) closeSearch();
               }}
               placeholder="검색어를 입력해주세요."
               aria-label="인수인계서 검색"
@@ -502,44 +736,60 @@ function DocumentViewer() {
                     />
                   ))}
 
-                  {section.attachments.length > 0 && (
-                    <ul className={styles.files}>
-                      {section.attachments.map((file) => (
-                        <li key={file.attachmentId} className={styles.file}>
-                          <span className={styles.fileIcon}>
-                            <img src={FileImg} alt="" width={20} height={20} />
-                          </span>
-                          <span className={styles.fileName}>
-                            <Highlight text={file.fileName} keyword={keyword} />
-                          </span>
-                          <span className={styles.fileSize}>{formatFileSize(file.size)}</span>
-                          <button
-                            type="button"
-                            className={styles.downloadBtn}
-                            onClick={() => handleDownload(file)}
-                            aria-label={`${file.fileName} 다운로드`}
-                          >
-                            <img src={DownloadImg} alt="" width={20} height={20} />
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
+                  {renderFiles(section)}
                 </section>
               ))}
 
               <div className={styles.footer}>
-                <Button
-                  text="확인"
-                  variant="white"
-                  className={styles.confirmBtn}
-                  onClick={() => navigate('/handovers')}
-                />
+                <Button text="확인" variant="white" className={styles.confirmBtn} onClick={handleConfirm} />
               </div>
             </>
           )}
         </div>
       </div>
+
+      {updateModal && (
+        <Modal
+          onClose={updating ? undefined : () => setUpdateModal(null)}
+          labelledBy="update-title"
+          width={380}
+        >
+          <h2 id="update-title" className={modalStyles.title}>
+            인수인계에 <span className={modalStyles.blueText}>수정 사항</span>이 있습니다.
+            {'\n'}인수인계서를 <span className={modalStyles.greenText}>업데이트</span>하시겠습니까?
+          </h2>
+          <p className={modalStyles.desc}>
+            <img src={InfoImg} alt="" width={14} height={14} />
+            업데이트 시 {updateModal.nextLabel}로 저장됩니다.
+          </p>
+          {updating && (
+            <p className={styles.updatingText} role="status">
+              인수인계서를 업데이트하고 있어요...
+            </p>
+          )}
+          {updateError && (
+            <p className={modalStyles.error} role="alert">
+              {updateError}
+            </p>
+          )}
+          <div className={modalStyles.actions}>
+            <Button
+              text="취소"
+              variant="white"
+              className={modalStyles.cancelBtn}
+              onClick={() => setUpdateModal(null)}
+              disabled={updating}
+            />
+            <Button
+              text={updating ? '업데이트 중...' : '업데이트 하기'}
+              variant="primary"
+              className={modalStyles.confirmBtn}
+              onClick={handleUpdate}
+              disabled={updating}
+            />
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

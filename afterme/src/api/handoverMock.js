@@ -200,6 +200,14 @@ v12Sections
   .find((s) => s.key === 'references')
   .attachments.push({ attachmentId: 4, fileName: '25기_콘텐츠캘린더.xlsx', size: 204800 });
 
+const attachmentStore = {};
+[...baseSections, ...v12Sections]
+  .flatMap((s) => s.attachments ?? [])
+  .forEach((a) => {
+    attachmentStore[a.attachmentId] = a;
+  });
+let nextAttachmentId = 100;
+
 const versions = [
   {
     versionId: 1,
@@ -307,7 +315,7 @@ export const mockApi = {
   getDocument: (projectId, versionId) => {
     const version = findVersion(versionId);
     return version
-      ? wait({ documentId: 1, version })
+      ? wait({ documentId: 1, taskId: 1, version })
       : fail(404, 'RESOURCE_NOT_FOUND', '인수인계서 버전을 찾을 수 없습니다.');
   },
 
@@ -338,6 +346,10 @@ export const mockApi = {
         });
       });
     }
+    if (target && Array.isArray(body?.attachmentIds)) {
+      const refs = target.sections.find((s) => s.key === 'references');
+      if (refs) refs.attachments = body.attachmentIds.map((id) => attachmentStore[id]).filter(Boolean);
+    }
     return wait(null);
   },
 
@@ -348,6 +360,26 @@ export const mockApi = {
   },
 
   getQuestions: () => wait(questions),
+  
+  extendDeadline: (projectId, deadline) => {
+    const item = findHandover(projectId);
+    if (!item) return fail(404, 'RESOURCE_NOT_FOUND', '인수인계를 찾을 수 없습니다.');
+    item.deadline = new Date(`${deadline}T23:59:59`).toISOString();
+    return wait(null);
+  },
+
+  deleteHandover: (projectId) => {
+    const index = handovers.findIndex((h) => String(h.projectId) === String(projectId));
+    if (index < 0) return fail(404, 'RESOURCE_NOT_FOUND', '인수인계를 찾을 수 없습니다.');
+    handovers.splice(index, 1);
+    return wait(null);
+  },
+
+  uploadAttachment: (file) => {
+    const attachment = { attachmentId: nextAttachmentId++, fileName: file.name, size: file.size };
+    attachmentStore[attachment.attachmentId] = attachment;
+    return wait(attachment, 400);
+  },
 
   // GET /handovers/{projectId}/completeness 목업
   getCompleteness: (projectId) => {
