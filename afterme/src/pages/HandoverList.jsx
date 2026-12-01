@@ -7,10 +7,11 @@ import HandoverTable from '../components/HandoverTable';
 import InviteCode from '../components/InviteCode';
 import Pagination from '../components/Pagination';
 import Modal from '../components/Modal';
-import { ExtendDeadlineModal, DeleteHandoverModal } from '../components/HandoverModals';
+import { ExtendDeadlineModal, DeleteHandoverModal, SuccessorInviteModal } from '../components/HandoverModals';
+import { getInviteCode, saveInviteCode } from '../utils/inviteCodeStore';
 import arrowDown from '../assets/images/card_arrowDown.svg';
 import Empty from '../assets/images/list_empty.svg';
-import { fetchHandovers, completeHandover, extendDeadline, deleteHandover } from '../api/handoverApi';
+import { HANDOVERS_CHANGED, fetchHandovers, completeHandover, extendDeadline, deleteHandover, inviteSuccessor } from '../api/handoverApi';
 import { ROLE, HANDOVER_STATUS } from '../utils/handoverFormat';
 import { submitErrorMessage } from '../utils/apiError';
 import styles from './HandoverList.module.css';
@@ -198,13 +199,16 @@ function HandoverList() {
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [inviteMode, setInviteMode] = useState(null); 
   const [extendTarget, setExtendTarget] = useState(null); 
-  const [deleteTarget, setDeleteTarget] = useState(null); 
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [inviteTarget, setInviteTarget] = useState(null); // '후임자 초대하기'를 누른 카드
 
   const loadHandovers = useCallback(async () => {
     setLoading(true);
     setLoadError('');
     try {
       setHandovers(await fetchHandovers());
+      // 사이드바(퀴즈·Q&A 메뉴가 갈 인수인계)도 바뀐 목록으로 다시 확인 (삭제·참여 직후)
+      window.dispatchEvent(new Event(HANDOVERS_CHANGED));
     } catch {
       setLoadError('인수인계 목록을 불러오지 못했어요.');
     } finally {
@@ -297,9 +301,22 @@ function HandoverList() {
     await loadHandovers();
   };
 
+  // 이메일로 후임자 초대 → 새로 받은 코드도 저장해 둬요
+  const handleInviteSend = async (email) => {
+    const { projectId, roleName } = inviteTarget;
+    const res = await inviteSuccessor(projectId, { email, roleName });
+    saveInviteCode(projectId, email, res.code);
+    return res;
+  };
+
   const handleDelete = async () => {
     const { projectId } = deleteTarget;
-    await deleteHandover(projectId);
+    try {
+      await deleteHandover(projectId); // 204
+    } catch (err) {
+      // 404: 이미 삭제됐거나 없는 인수인계 → 삭제된 것과 같으니 목록에서 빼고 새로고침
+      if (err?.response?.status !== 404) throw err; // 403·409 등은 모달이 안내
+    }
     setDeleteTarget(null);
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -345,7 +362,7 @@ function HandoverList() {
             onComplete={handleComplete}
             onExtend={setExtendTarget}
             onDelete={setDeleteTarget}
-            onInvite={openInvite}
+            onInvite={setInviteTarget}
           />
         ))}
       </div>
@@ -426,6 +443,14 @@ function HandoverList() {
         <Modal bare label="초대 코드 입력" onClose={() => setInviteMode(null)}>
           <InviteCode variant="modal" onClose={() => setInviteMode(null)} onJoined={handleJoined} />
         </Modal>
+      )}
+
+      {inviteTarget && (
+        <SuccessorInviteModal
+          code={getInviteCode(inviteTarget.projectId)}
+          onClose={() => setInviteTarget(null)}
+          onSend={handleInviteSend}
+        />
       )}
 
       {extendTarget && (

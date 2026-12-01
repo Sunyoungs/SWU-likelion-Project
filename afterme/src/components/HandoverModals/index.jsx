@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Modal, { modalStyles } from '../Modal';
 import Button from '../Button';
 import WarningImg from '../../assets/images/delete_warning.svg';
+import CheckImg from '../../assets/images/card_check.svg';
 import styles from './HandoverModals.module.css';
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -142,7 +143,138 @@ export const ExtendDeadlineModal = ({ item, onClose, onSubmit }) => {
   );
 };
 
-export const DeleteHandoverModal = ({ item, onClose, onSubmit }) => {
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const FEEDBACK_MS = 3000; // 복사 '완료' 표시 · 전송 완료 후 창 닫힘까지
+
+// 후임자 초대하기: 생성 때 발급한 초대 코드를 복사하거나, 후임자 이메일로 초대를 보내요.
+// - code: 이 브라우저에 저장해 둔 코드 (없으면 '')
+// - onSend(email): POST /invitations 호출 → { code } (코드가 없을 때는 새 코드를 화면에 보여 줘요)
+export const SuccessorInviteModal = ({ code: initialCode, onClose, onSend }) => {
+  const [code, setCode] = useState(initialCode);
+  const [copied, setCopied] = useState(false);
+  const [email, setEmail] = useState('');
+  const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState('');
+  const timers = useRef([]);
+
+  useEffect(() => () => timers.current.forEach(clearTimeout), []);
+  const later = (fn) => timers.current.push(setTimeout(fn, FEEDBACK_MS));
+
+  const emailValid = EMAIL_REGEX.test(email.trim());
+
+  const handleCopy = async () => {
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+    } catch {
+      // clipboard API를 쓸 수 없는 환경(http 등) 대비
+      const ta = document.createElement('textarea');
+      ta.value = code;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    setCopied(true);
+    later(() => setCopied(false));
+  };
+
+  const handleSend = async () => {
+    if (!emailValid || sending || sent) return;
+    setSending(true);
+    setError('');
+    try {
+      const res = await onSend(email.trim());
+      if (!code && res?.code) setCode(res.code);
+      setSent(true);
+      later(onClose);
+    } catch (err) {
+      const status = err?.response?.status;
+      setError(
+        status === 403
+          ? '이 인수인계의 전임자만 후임자를 초대할 수 있어요.'
+          : status === 409
+            ? errorMessage(err, '이미 초대했거나 초대할 수 없는 상태예요.')
+            : errorMessage(err, '초대를 보내지 못했어요. 잠시 후 다시 시도해 주세요.')
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  let sendText = '이메일 전송';
+  if (sending) sendText = '전송 중...';
+
+  return (
+    <Modal onClose={sending ? undefined : onClose} labelledBy="invite-title" width={340}>
+      <h2 id="invite-title" className={modalStyles.title}>
+        {'초대코드를 복사하거나\n후임자의 이메일을 입력하세요.'}
+      </h2>
+
+      <div className={styles.codeBox}>
+        <span className={code ? styles.codeText : styles.codeEmpty}>
+          {code || '저장된 초대 코드가 없어요. 이메일로 초대해 주세요.'}
+        </span>
+        {code && (
+          <button
+            type="button"
+            className={`${styles.copyBtn} ${copied ? styles.copyDone : ''}`}
+            onClick={handleCopy}
+            aria-label={copied ? '초대 코드 복사됨' : '초대 코드 복사'}
+          >
+            {copied && <img src={CheckImg} alt="" width={12} height={12} />}
+            {copied ? '완료' : '복사'}
+          </button>
+        )}
+      </div>
+
+      <input
+        type="email"
+        className={styles.emailInput}
+        value={email}
+        onChange={(e) => {
+          setEmail(e.target.value);
+          setError('');
+        }}
+        onKeyDown={(e) => e.key === 'Enter' && handleSend()}
+        placeholder="example@gmail.com"
+        aria-label="후임자 이메일"
+        disabled={sending || sent}
+      />
+
+      {error && (
+        <p className={modalStyles.error} role="alert">
+          {error}
+        </p>
+      )}
+
+      <div className={modalStyles.actions}>
+        <Button text="취소" variant="white" className={modalStyles.cancelBtn} onClick={onClose} disabled={sending} />
+        {sent ? (
+          <Button
+            text="이메일 전송"
+            variant="green"
+            icon={<img src={CheckImg} alt="" width={14} height={14} />}
+            className={`${modalStyles.confirmBtn} ${styles.staticBtn}`}
+            tabIndex={-1}
+            aria-live="polite"
+          />
+        ) : (
+          <Button
+            text={sendText}
+            variant={emailValid ? 'primary' : 'deactivate'}
+            className={modalStyles.confirmBtn}
+            onClick={handleSend}
+            disabled={!emailValid || sending}
+          />
+        )}
+      </div>
+    </Modal>
+  );
+};
+
+export const DeleteHandoverModal =({ item, onClose, onSubmit }) => {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -153,7 +285,15 @@ export const DeleteHandoverModal = ({ item, onClose, onSubmit }) => {
     try {
       await onSubmit();
     } catch (err) {
-      setError(errorMessage(err, '삭제하지 못했어요. 잠시 후 다시 시도해 주세요.'));
+      // DELETE /handovers/{projectId}: 403 전임자 아님 · 409 완료된 인수인계 (404는 목록에서 처리)
+      const status = err?.response?.status;
+      setError(
+        status === 403
+          ? '이 인수인계의 전임자만 삭제할 수 있어요.'
+          : status === 409
+            ? '완료된 인수인계는 삭제할 수 없어요. 후임자가 계속 열람할 수 있도록 보관돼요.'
+            : errorMessage(err, '삭제하지 못했어요. 잠시 후 다시 시도해 주세요.')
+      );
       setSubmitting(false);
     }
   };
