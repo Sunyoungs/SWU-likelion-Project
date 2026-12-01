@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import Button from '../components/Button';
 import AttachmentItem from '../components/AttachmentItem';
+import StateMessage from '../components/StateMessage';
 import styles from './QnACreate.module.css';
 import ArrowIcon from '../assets/images/QnA_sortArrow.svg';
 import UploadIcon from '../assets/images/QnA_upload.svg';
@@ -61,7 +62,38 @@ function QnACreate() {
       />
     );
   }
-  return <QnAForm key={threadId ?? 'new'} me={me$.data} topics={topics$.data} question={question$.data} />;
+  return <QnAGate me={me$.data} topics={topics$.data} question={question$.data} />;
+}
+
+// 폼을 열기 전에 쓸 수 있는 사람·질문인지 확인한다. (서버도 막지만, 다 쓴 뒤에 거절되지 않도록 먼저 안내)
+// - 질문 등록·수정은 후임자만 할 수 있다.
+// - 답변이 달린 질문은 답변과 내용이 어긋나지 않도록 수정하지 않는다. (상세 화면에도 수정 버튼이 없다)
+function QnAGate({ me, topics, question }) {
+  const navigate = useNavigate();
+  const { projectId, threadId } = useParams();
+  const listPath = `/handovers/${projectId}/questions`;
+
+  if (me.role !== 'successor') {
+    return (
+      <StateMessage
+        title="질문 등록은 후임자만 할 수 있어요"
+        desc="전임자는 질문 목록에서 후임자의 질문에 답변할 수 있어요."
+        actionText="질문 목록으로"
+        onAction={() => navigate(listPath)}
+      />
+    );
+  }
+  if (question && question.status !== 'unresolved') {
+    return (
+      <StateMessage
+        title="답변이 달린 질문은 수정할 수 없어요"
+        desc="궁금한 점이 더 있으면 새 질문으로 등록해 주세요."
+        actionText="질문으로 돌아가기"
+        onAction={() => navigate(`${listPath}/${question.threadId}`)}
+      />
+    );
+  }
+  return <QnAForm key={threadId ?? 'new'} me={me} topics={topics} question={question} />;
 }
 
 function QnAForm({ me, topics, question }) {
@@ -95,6 +127,11 @@ function QnAForm({ me, topics, question }) {
   }, [topicOpen]);
 
   const selectedTopic = topics.find((t) => t.topicId === topicId);
+
+  const pickTopic = (id) => {
+    setTopicId(id);
+    setTopicOpen(false);
+  };
   // 실제 서버는 질문 수정 때 관련 항목 변경을 받지 않는다
   const topicLocked = isEdit && !TOPIC_EDIT_SUPPORTED;
   const canSubmit = topicId !== null && title.trim() && content.trim() && !submitting;
@@ -208,11 +245,18 @@ function QnAForm({ me, topics, question }) {
                     <li
                       key={t.topicId}
                       role="option"
+                      tabIndex={0}
                       aria-selected={t.topicId === topicId}
                       className={`${styles.option} ${t.topicId === topicId ? styles.optionSelected : ''}`}
-                      onClick={() => {
-                        setTopicId(t.topicId);
-                        setTopicOpen(false);
+                      onClick={() => pickTopic(t.topicId)}
+                      // 키보드: Tab으로 옮기고 Enter·Space로 고른다, Esc로 닫는다
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          pickTopic(t.topicId);
+                        } else if (e.key === 'Escape') {
+                          setTopicOpen(false);
+                        }
                       }}
                     >
                       {topicLabel(t)}

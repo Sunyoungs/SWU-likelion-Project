@@ -126,6 +126,12 @@
 .questionTitle {
   font-size: 14px;
   color: var(--gray-6);
+  text-decoration: none;
+}
+
+.questionTitle:focus-visible {
+  outline: 2px solid var(--blue-6);
+  outline-offset: 2px;
 }
 
 .questionContent {

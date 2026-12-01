@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import Tag from '../components/Tag';
 import QnAStatus from '../components/QnAStatus';
 import styles from './QnA.module.css';
@@ -106,13 +106,19 @@ function QnA() {
               role="row"
               key={q.threadId}
               className={`${styles.row} ${styles.bodyRow}`}
-              onClick={() => navigate(`/handovers/${projectId}/questions/${q.threadId}`)}
+              // 행 어디를 눌러도 열린다. 키보드는 제목 링크로 연다. (링크를 누르면 링크가 이동을 맡는다)
+              onClick={(e) => {
+                if (e.target.closest('a')) return;
+                navigate(`/handovers/${projectId}/questions/${q.threadId}`);
+              }}
             >
               <span role="cell">
                 <QnAStatus variant={q.status} />
               </span>
               <span role="cell" className={styles.question}>
-                <span className={styles.questionTitle}>{q.title}</span>
+                <Link to={`/handovers/${projectId}/questions/${q.threadId}`} className={styles.questionTitle}>
+                  {q.title}
+                </Link>
                 <span className={styles.questionContent}>{q.content}</span>
               </span>
               <span role="cell" className={styles.topic}>{topicLabel(q)}</span>
