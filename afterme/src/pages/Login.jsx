@@ -28,6 +28,9 @@ export default function Login() {
   const location = useLocation();
   // 회원가입 직후라면 가입한 이메일을 미리 채워 둠
   const [email, setEmail] = useState(location.state?.signupEmail ?? '');
+  // 초대 코드 화면 등에서 로그인이 필요해 넘어온 경우, 로그인 후 그 화면으로 돌아간다
+  const from = location.state?.from;
+  const notice = from === '/invite' ? '로그인하면 초대 코드를 입력할 수 있어요.' : '';
   const [password, setPassword] = useState('');
   const [error, setError] = useState(''); // 값이 있으면 에러 상태: 핑크 테두리 + 메시지
   const [isLoading, setIsLoading] = useState(false);
@@ -54,7 +57,7 @@ export default function Login() {
     setIsLoading(true);
     try {
       await login({ email: email.trim(), password });
-      navigate('/handovers'); // IA: 인수인계 > 인수인계 목록 (실제 경로에 맞게 수정)
+      navigate(from ?? '/handovers', { replace: Boolean(from) }); // 기본: 인수인계 목록
     } catch (err) {
       setError(getLoginErrorMessage(err));
     } finally {
@@ -109,8 +112,8 @@ export default function Login() {
             />
 
             {/* 입력창~버튼 사이 36px 자리에 에러 메시지 노출 (피그마 간격 유지) */}
-            <p className={styles.error} role="alert">
-              {error}
+            <p className={`${styles.error} ${!error && notice ? styles.notice : ''}`} role="alert">
+              {error || notice}
             </p>
 
             <button

@@ -4,6 +4,7 @@ import styles from './App.module.css';
 import Layout from "./components/Layout";
 import Login from './pages/Login';
 import Signup from './pages/Signup';
+import Invite from './pages/Invite';
 import HandoverList from './pages/HandoverList';
 import HandoverFlow from './pages/HandoverFlow';
 import TaskCreate from './pages/TaskCreate';
@@ -31,18 +32,14 @@ function App() {
           <Route path="/" element={<Login />} />
           <Route path="/login" element={<Login />} />
           <Route path="/join" element={<Signup />} />
+          <Route path="/invite" element={<Invite />} />
           <Route path="/loading" element={<Loading />} />
           <Route element={<Layout />}>
             <Route path="/handovers" element={<HandoverList />} />
             <Route path="notifications" element={<Notifications />} />
             <Route path="mypage" element={<Mypage />} />
             <Route
-              path="/handovers/create"
-              element={
-                // 조직 ID는 GET /users/me/organizations 로 찾고, 실패하면 .env 값을 쓴다 (HandoverCreate)
-                <HandoverFlow organizationId={process.env.REACT_APP_ORGANIZATION_ID} />
-              }
-            />
+              path="/handovers/create" element={<HandoverFlow organizationId={process.env.REACT_APP_ORGANIZATION_ID} />} />
             <Route path="handovers/:projectId">
               <Route index element={<Navigate to="documents" replace />} />
               <Route path="tasks/create" element={<TaskCreate />} />

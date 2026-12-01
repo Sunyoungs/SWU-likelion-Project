@@ -136,6 +136,11 @@
   color: var(--pink-6);
 }
 
+/* 오류가 아닌 안내 문구 (예: 초대 코드 화면에서 로그인이 필요해 넘어온 경우) */
+.error.notice {
+  color: var(--blue-6);
+}
+
 .submit {
   display: block;
   width: 100%;
