@@ -185,8 +185,15 @@ export default function Mypage() {
   };
 
   const handleWithdraw = async () => {
+    // 탈퇴는 소프트 삭제: 복구 불가 · 같은 이메일로 재가입 불가 (백엔드 정책)
+    const email = profile?.email ? `(${profile.email})` : '';
     const ok = window.confirm(
-      '정말 탈퇴하시겠어요?\n작성한 인수인계서와 Q&A는 동아리(조직)에 그대로 남아요.',
+      [
+        '정말 탈퇴하시겠어요?',
+        '· 탈퇴한 계정은 복구할 수 없어요.',
+        `· 같은 이메일${email}로는 다시 가입할 수 없어요.`,
+        '· 작성한 인수인계서와 Q&A는 동아리(조직)에 그대로 남아요.',
+      ].join('\n'),
     );
     if (!ok) return;
     try {
@@ -354,7 +361,8 @@ export default function Mypage() {
                 <p className={styles.accountTitle}>회원 탈퇴</p>
                 <p className={styles.accountDesc}>
                   탈퇴해도 작성한 인수인계서와 Q&amp;A는 동아리(조직) 소유로 남아 전임자가 나가도
-                  후임자는 계속 열람할 수 있어요.
+                  후임자는 계속 열람할 수 있어요. 탈퇴한 계정은 복구할 수 없고, 같은 이메일로 다시
+                  가입할 수 없어요.
                 </p>
               </div>
               <button type="button" className={styles.withdrawButton} onClick={handleWithdraw}>
