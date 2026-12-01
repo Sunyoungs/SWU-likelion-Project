@@ -400,6 +400,8 @@ export default function HandoverCreate({ accessToken, createdProject, onCreated 
   const maxDeadline = addDays(today, MAX_DEADLINE_DAYS);
   const [closing, setClosing] = useState(INITIAL_CLOSING);
   const [codeLoading, setCodeLoading] = useState(false);
+  // 초대 코드를 발급한 이메일 (화면 갱신용 · serverRef.invitedEmails와 같은 내용)
+  const [invitedList, setInvitedList] = useState([]);
   const [codeError, setCodeError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
@@ -444,7 +446,19 @@ export default function HandoverCreate({ accessToken, createdProject, onCreated 
     if (!email && !name) return true;
     return EMAIL_RE.test(email) && !!name;
   });
-  const step4Valid = deadlineReady && emailsValid && successorsValid;
+  // 마지막 단계: 후임자(이메일+이름) 1명 이상 + 입력한 후임자 모두 초대 코드 발급까지 해야 생성 가능
+  const filledEmails = closing.successors
+    .map((r) => ({ email: r.email.trim(), name: r.name.trim() }))
+    .filter((r) => r.email && r.name)
+    .map((r) => r.email);
+  const hasSuccessor = filledEmails.length > 0;
+  const allInvited = hasSuccessor && filledEmails.every((email) => invitedList.includes(email));
+  const step4Valid = deadlineReady && emailsValid && successorsValid && allInvited;
+  let inviteGuide = '';
+  if (emailsValid && successorsValid) {
+    if (!hasSuccessor) inviteGuide = '후임자의 이메일과 이름을 입력해 주세요.';
+    else if (!allInvited) inviteGuide = "'초대 코드 생성'을 눌러 초대 코드를 만들어야 생성할 수 있어요.";
+  }
   const deadlineLocked = Boolean(serverRef.current.projectId);
   const thisYear = Number(today.slice(0, 4));
   const yearOptions = Array.from({ length: YEAR_COUNT }, (_, i) => String(thisYear + i));
@@ -625,7 +639,7 @@ export default function HandoverCreate({ accessToken, createdProject, onCreated 
       return;
     }
 
-    const followCount = questions.filter((x) => x.followUpOf === q.id).length;
+    const followCount = questions.filter((x) => (x.followUpOf ?? x.parentQuestionId) === q.id).length;
     const skip = !!(q.followUpOf ?? q.parentQuestionId) || followCount >= MAX_FOLLOW_UP || analyzedRef.current[q.id] === content;
     if (skip) {
       setAiError((e) => ({ ...e, [q.id]: false }));
@@ -641,7 +655,7 @@ export default function HandoverCreate({ accessToken, createdProject, onCreated 
       const fresh = children.find((c) => !known.has(c.id));
       if (!fresh) return;
 
-      const nq = { ...fresh, followUpOf: q.id, followUpIndex: fresh.followUpIndex ?? followCount + 1 };
+      const nq = { ...fresh, followUpOf: q.id };
       setQuestions((prev) => {
         const i = prev.findIndex((x) => x.id === q.id);
         let end = i;
@@ -684,6 +698,7 @@ export default function HandoverCreate({ accessToken, createdProject, onCreated 
       pending,
       (email, code) => {
         s.invitedEmails.add(email);
+        setInvitedList((list) => (list.includes(email) ? list : [...list, email]));
         saveInviteCode(s.projectId, email, code); // 목록의 '후임자 초대하기' 모달에서 다시 보여 줘요
       },
       role
@@ -1043,11 +1058,17 @@ export default function HandoverCreate({ accessToken, createdProject, onCreated 
                     const isFollow = !!parentId;
                     const resolvedParentId = parentId ?? q.id;
                     const number = baseQuestions.findIndex((x) => x.id === resolvedParentId) + 1;
+                    // 같은 질문에 달린 추가 질문 중 몇 번째인지 (서버 sequence는 전체 순번이라 쓰지 않음)
+                    const followIndex = isFollow
+                      ? questions
+                          .filter((x) => (x.followUpOf ?? x.parentQuestionId) === parentId)
+                          .findIndex((x) => x.id === q.id) + 1
+                      : 0;
 
                     return (
                       <div key={q.id} className={styles.field}>
                         {isFollow && (
-                          <span className={extra.badge}>AI 추가 질문 {q.followUpIndex}/{MAX_FOLLOW_UP}</span>
+                          <span className={extra.badge}>AI 추가 질문 {followIndex}/{MAX_FOLLOW_UP}</span>
                         )}
                         <label className={extra.qLabel}>Q. 질문 {number}</label>
                         {q.text && <p className={styles.hint}>{q.text}</p>}
@@ -1112,7 +1133,7 @@ export default function HandoverCreate({ accessToken, createdProject, onCreated 
 
                   <div className={styles.dlBlock}>
                     <p className={styles.dlLabel}>
-                      인수인계서 공유를 위해 후임자의 이메일을 입력해 주세요. <span className={styles.dlOptional}>(선택)</span>
+                      인수인계서 공유를 위해 후임자의 이메일을 입력해 주세요.
                     </p>
                     <div className={styles.dlSuccessors}>
                       {closing.successors.map((r, i) => {
@@ -1197,6 +1218,7 @@ export default function HandoverCreate({ accessToken, createdProject, onCreated 
                     </button>
                   </div>
                   {codeError && <p className={styles.dlWarning} role="alert">{codeError}</p>}
+                  {!codeError && inviteGuide && <p className={styles.dlHint}>{inviteGuide}</p>}
                 </div>
               </section>
 
