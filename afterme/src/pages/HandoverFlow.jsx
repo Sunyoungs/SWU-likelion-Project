@@ -3,6 +3,7 @@ import HandoverCreate from './HandoverCreate';
 import HandoverGenerating from './HandoverGenerating';
 import HandoverDraft from './HandoverDraft';
 import { ApiError, createHandoverApi } from '../api/handoverCreateApi';
+import { saveInviteCode } from '../utils/inviteCodeStore';
 
 const DRAFT_SECTIONS = 6;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -164,7 +165,10 @@ export default function HandoverFlow({
         await api.createInvitations(
           projectId,
           pending,
-          (email, code) => invited.current.set(email, code),
+          (email, code) => {
+            invited.current.set(email, code);
+            saveInviteCode(projectId, email, code); // 목록의 '후임자 초대하기' 모달에서 다시 보여 줘요
+          },
           project.roleName
         );
       }

@@ -39,7 +39,8 @@ const compareVersions = (prevSections, curSections) => {
   const sections = [];
 
   curSections.forEach((cur, index) => {
-    const prev = prevSections.find((s) => s.key === cur.key);
+    // 버전마다 서버 섹션 id가 달라서, 화면 영역(viewId: 업무 개요 등)이 같으면 같은 섹션으로 비교한다
+    const prev = prevSections.find((s) => s.key === cur.key || (cur.viewId && s.viewId === cur.viewId));
     const groups = [];
 
     const pushGroup = (key, label, before, after) => {

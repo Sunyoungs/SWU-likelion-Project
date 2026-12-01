@@ -1,11 +1,9 @@
 import axiosClient from './axiosClient';
 import { mockApi } from './handoverMock';
+import { buildServerSections, isTypedSections, toViewSections, viewSectionsToValues } from '../utils/handoverSections';
 
 // 목업 데이터로 화면만 확인하고 싶으면 .env에 REACT_APP_USE_MOCK=true
 export const USE_MOCK = process.env.REACT_APP_USE_MOCK === 'true';
-
-// 인수인계 삭제 API(DELETE /handovers/{projectId})가 아직 백엔드에 없다. 생기면 true로 바꾼다.
-export const DELETE_SUPPORTED = USE_MOCK;
 
 const toList = (res) => (Array.isArray(res) ? res : res?.items ?? res?.content ?? []);
 
@@ -106,14 +104,17 @@ const normalizeSection = (s, i) => {
   };
 };
 
+// 서버 섹션(type별 평문)은 디자인대로 5개 영역(업무 개요 · 정기 업무 절차 · 예외 상황 대응 · 주요 연락처 · 참고 자료)과
+// 라벨별 항목으로 풀어서 보여 준다. 규칙은 생성 초안 화면과 같다 (utils/handoverSections.js)
+// 목업처럼 fields가 따로 있는 데이터는 기존 방식대로 보여 준다.
 export const normalizeVersion = (raw = {}) => ({
   ...normalizeVersionMeta(raw),
   authorName: raw.authorName ?? raw.author?.name ?? '', // 상세 응답에는 없어 이력의 값으로 채운다
   description: raw.description ?? raw.changeSummary ?? '',
   acknowledged: Boolean(raw.acknowledged ?? raw.acknowledgedAt),
-  sections: (raw.sections ?? [])
-    .map(normalizeSection)
-    .sort((a, b) => a.sortOrder - b.sortOrder),
+  sections: isTypedSections(raw.sections)
+    ? toViewSections(raw.sections, normalizeAttachment)
+    : (raw.sections ?? []).map(normalizeSection).sort((a, b) => a.sortOrder - b.sortOrder),
 });
 
 // 화면 섹션 → PATCH 요청의 sections
@@ -121,6 +122,15 @@ export const normalizeVersion = (raw = {}) => ({
 // 요청 목록에서 빠진 섹션은 서버에서 삭제되므로 항상 전체를 보낸다.
 // newAttachmentIds: 이번에 올린 파일 → 참고 자료(REFERENCES) 섹션에, 없으면 마지막 섹션에 연결한다.
 const toPatchSections = (sections, baseSections = sections, newAttachmentIds = []) => {
+  // 5개 영역 화면(서버 type 기반) → 서버 섹션 6개로 되돌려 보낸다. 첨부는 모두 참고 자료 섹션에 연결
+  if (sections.some((s) => s.viewId)) {
+    const baseServer = baseSections.flatMap((s) => s.serverSections ?? []);
+    const refIds = [
+      ...new Set([...sections.flatMap((s) => s.attachments.map((a) => a.attachmentId)), ...newAttachmentIds]),
+    ];
+    return buildServerSections(viewSectionsToValues(sections), baseServer, refIds);
+  }
+
   const refIndex = sections.findIndex((s) => s.type === 'REFERENCES');
   const fileIndex = refIndex >= 0 ? refIndex : sections.length - 1;
   return sections.map((s, i) => {
@@ -146,6 +156,9 @@ const toPatchSections = (sections, baseSections = sections, newAttachmentIds = [
     };
   });
 };
+
+// 인수인계 목록이 바뀌었을 때(삭제·참여 등) 사이드바에 알리는 이벤트 이름
+export const HANDOVERS_CHANGED = 'afterme:handovers-changed';
 
 // GET /handovers?page=0&size=100 (organizationId?, status? 선택)
 export const fetchHandovers = async ({ organizationId, status } = {}) => {
@@ -190,6 +203,20 @@ export const verifyInvitationCode = async (code) => {
     role: res?.role ?? 'SUCCESSOR',
     teamName: res?.roleName ?? res?.teamName ?? '', // 없으면 '역할 : 후임자'만 표시
   };
+};
+
+// 후임자 초대: POST /handovers/{projectId}/invitations  body: { name, email, roleName } (모두 필수) → { code }
+// 목록의 '후임자 초대하기' 모달은 이메일만 받아서, name은 이메일 앞부분으로 채워요. (백엔드에 name 선택값 요청)
+export const inviteSuccessor = async (projectId, { email, name, roleName }) => {
+  const body = {
+    name: name?.trim() || email.split('@')[0],
+    email,
+    roleName: roleName?.trim() || '후임자',
+  };
+  const res = USE_MOCK
+    ? { code: `LNK-${String(projectId).padStart(2, '0')}-${Math.random().toString(36).slice(2, 6).toUpperCase()}` }
+    : await axiosClient.post(`/handovers/${projectId}/invitations`, body, { skipErrorAlert: true });
+  return { code: res?.code ?? res?.inviteCode ?? '' };
 };
 
 // POST /handovers-invitations/join  body: { code }  응답: { projectId }
@@ -527,7 +554,9 @@ export const extendDeadline = async (projectId, { deadline, reason, expectedVers
   );
 };
 
-// DELETE /handovers/{projectId}
+// DELETE /handovers/{projectId} → 204 (본문 없음)
+// 활성 전임자만 · 완료된 인수인계는 409 · 이미 삭제됐으면 404
+// 삭제되면 모든 참여자의 목록·상세에서 빠지고 기존 초대 코드도 쓸 수 없다 (데이터는 서버에 보관)
 export const deleteHandover = (projectId) =>
   USE_MOCK
     ? mockApi.deleteHandover(projectId)

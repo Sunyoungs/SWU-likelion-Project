@@ -1,4 +1,5 @@
 import axiosClient from './axiosClient';
+import { buildServerSections, sectionsToValues } from '../utils/handoverSections';
 
 /*
  * HandoverCreate / HandoverFlow 전용 API 모듈
@@ -11,73 +12,8 @@ import axiosClient from './axiosClient';
    'single' → POST /invitations { name, email, roleName } 를 후임자마다 한 번씩 (OpenAPI 기준) */
 const INVITATION_MODE = 'single';
 
-/* 인수인계서 초안 섹션(서버) ↔ 초안 화면(HandoverDraft) 필드
-   서버 섹션 type: OVERVIEW, PROCEDURE, TOOLS_ACCOUNTS, CONTACTS, EXCEPTIONS, REFERENCES
-   content는 평문이라, 화면의 짧은 항목은 "라벨: 값" 줄로 적고 나머지 긴 글은 그 아래에 이어 써요.
-     예) 업무명: 신입 기수 모집
-         업무 주기: 매주
-         (빈 줄)
-         ...업무 개요 상세...
-   불러올 때는 그 섹션의 라벨로 시작하는 줄을 해당 항목으로 되돌리고, 나머지 줄은 textKey 항목에 넣어요.
-   - fields: "라벨: 값" 줄로 적는 짧은 항목 (값이 여러 개면 줄도 여러 개)
-   - textKey: 라벨 없이 적는 항목 / textMode 'block'이면 한 덩어리 글, 'lines'이면 한 줄이 값 하나
-   REFERENCES는 화면 항목이 없어 서버 내용을 그대로 두고 첨부만 연결해요. */
-const DRAFT_SECTIONS = [
-  {
-    type: 'OVERVIEW',
-    fields: [
-      { key: 'taskNames', label: '업무명' },
-      { key: 'cycle', label: '업무 주기' },
-      { key: 'importance', label: '중요도' },
-    ],
-    textKey: 'overview',
-    textMode: 'block',
-  },
-  { type: 'PROCEDURE', fields: [{ key: 'deadlines', label: '주요 마감 일정' }], textKey: 'summary', textMode: 'block' },
-  { type: 'TOOLS_ACCOUNTS', fields: [], textKey: 'tools', textMode: 'lines' },
-  {
-    type: 'EXCEPTIONS',
-    fields: [
-      { key: 'exTypes', label: '예외 상황 유형' },
-      { key: 'exTargets', label: '담당 에스컬레이션 대상' },
-    ],
-    textKey: 'exProcedure',
-    textMode: 'block',
-  },
-  {
-    type: 'CONTACTS',
-    fields: [
-      { key: 'contactNames', label: '담당자 이름' },
-      { key: 'contactRoles', label: '소속 및 역할' },
-    ],
-    textKey: 'contactInfos',
-    textMode: 'lines',
-  },
-];
-
-const valuesOf = (v) =>
-  (Array.isArray(v) ? v : v == null ? [] : [v]).map((x) => String(x ?? '').trim()).filter(Boolean);
-
-/* 화면 values → 섹션 평문 */
-const composeText = (def, values) => {
-  const labeled = def.fields.flatMap((f) => valuesOf(values?.[f.key]).map((v) => `${f.label}: ${v}`));
-  const text = valuesOf(values?.[def.textKey]).join('\n');
-  return [labeled.join('\n'), text].filter(Boolean).join('\n\n');
-};
-
-/* 섹션 평문 → 화면 values (composeText의 반대) */
-const parseText = (def, content = '') => {
-  const out = {};
-  const rest = [];
-  String(content).split('\n').forEach((line) => {
-    const field = def.fields.find((f) => line.startsWith(`${f.label}:`));
-    if (field) out[field.key] = [...(out[field.key] ?? []), line.slice(field.label.length + 1).trim()];
-    else rest.push(line);
-  });
-  const text = rest.join('\n').trim();
-  if (text) out[def.textKey] = def.textMode === 'lines' ? valuesOf(text.split('\n')) : text;
-  return out;
-};
+/* 인수인계서 섹션(서버) ↔ 초안 화면(HandoverDraft) 항목 변환 규칙은 utils/handoverSections.js 에 있어요.
+   (열람 화면도 같은 규칙으로 5개 영역을 보여 줘요) */
 
 /* 같은 요청을 다시 보낼 때 서버가 중복 생성하지 않도록 쓰는 키 (추가 질문·초안 생성 요청 본문에 필수) */
 const newIdempotencyKey = () =>
@@ -195,41 +131,17 @@ const normalizeSession = (raw, taskId) => {
   };
 };
 
-/* 초안 섹션 → HandoverDraft의 values 키 구조 (화면에 없는 섹션은 건너뛰어요) */
-const normalizeDraft = (sections = []) => {
-  const mapped = {};
-  sections.forEach((s) => {
-    const def = DRAFT_SECTIONS.find((d) => d.type === upper(s.type));
-    if (!def || !s.content) return;
-    Object.assign(mapped, parseText(def, s.content));
-  });
-  return mapped;
-};
+/* 초안 섹션 → HandoverDraft의 values 키 구조 */
+const normalizeDraft = (sections = []) => sectionsToValues(sections);
 
 /* HandoverDraft values → PATCH 의 sections
-   서버 섹션 목록을 기준으로 전부 보내요. (빠진 섹션은 서버에서 삭제돼요)
-   화면 항목이 있는 섹션만 content를 바꾸고, REFERENCES 등은 내용을 그대로 둬요.
+   업무 개요 · 정기 업무 절차 · 관련 시스템 도구 · 예외 상황 대응 · 주요 연락처 · 참고 자료 6개를 항상 모두 보내요.
+   (AI 초안에 없던 섹션은 새로 만들고, 있던 섹션은 id를 그대로 보내 수정해요. 빠진 섹션은 서버에서 삭제돼요)
    referenceAttachmentIds: 초안 화면 '참고 자료'에 남아 있는 파일 전체의 첨부 id.
-     후임자는 공개본 섹션에 연결된 첨부만 볼 수 있어서, 참고 자료(없으면 마지막) 섹션의 첨부를 이 목록으로 바꿔요.
-     (초안 화면에서 지운 파일은 여기서 빠져 연결이 해제돼요) null이면 서버 값을 그대로 둬요. */
-const valuesToSections = (values, serverSections = [], referenceAttachmentIds = null) => {
-  const refIndex = serverSections.findIndex((s) => upper(s.type) === 'REFERENCES');
-  const fileIndex = refIndex >= 0 ? refIndex : serverSections.length - 1;
-  return serverSections.map((s, i) => {
-    const def = DRAFT_SECTIONS.find((d) => d.type === upper(s.type));
-    const attachmentIds =
-      i === fileIndex && referenceAttachmentIds ? referenceAttachmentIds : s.attachmentIds ?? [];
-    return {
-      ...(s.id && { id: s.id }),
-      type: s.type,
-      title: s.title,
-      content: def ? composeText(def, values) : s.content ?? '',
-      sortOrder: s.sortOrder ?? i,
-      sourceAnswerRevisionIds: s.sourceAnswerRevisionIds ?? [],
-      attachmentIds,
-    };
-  });
-};
+     후임자는 공개본 섹션에 연결된 첨부만 볼 수 있어서, 참고 자료 섹션에 이 목록을 연결해요.
+     null이면 서버에 연결돼 있던 첨부를 참고 자료로 모아요. */
+const valuesToSections = (values, serverSections = [], referenceAttachmentIds = null) =>
+  buildServerSections(values, serverSections, referenceAttachmentIds);
 
 const codeOf = (res) =>
   typeof res === 'string'

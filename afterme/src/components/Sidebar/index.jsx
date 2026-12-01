@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { NavLink, matchPath, useLocation } from 'react-router-dom';
 import styles from './Sidebar.module.css';
 import { getUnreadCount, onUnreadCount } from '../../api/notification';
-import { fetchHandovers } from '../../api/handoverApi';
+import { HANDOVERS_CHANGED, fetchHandovers } from '../../api/handoverApi';
 import Arrow1 from '../../assets/images/Main_arrow1.svg';
 import Arrow2 from '../../assets/images/Main_arrow2.svg';
 import Bar from '../../assets/images/Main_lnbBar.svg';
@@ -100,19 +100,24 @@ const Sidebar = () => {
       return undefined;
     }
     // 목록 화면 등에 올 때마다 다시 확인 (새로 생성·삭제·초대 수락이 반영되도록)
+    // 목록 화면이 삭제·참여 후 목록을 다시 불러오면(HANDOVERS_CHANGED) 그때도 다시 확인
     let cancelled = false;
-    fetchHandovers()
-      .then((list) => {
-        if (cancelled) return;
-        const ids = list.map((h) => h.projectId).filter((id) => id != null).map(String);
-        const remembered = readLastProjectId();
-        const next = ids.includes(remembered) ? remembered : ids[0] ?? null;
-        setLastProjectId(next);
-        saveLastProjectId(next);
-      })
-      .catch(() => {}); // 실패하면 이전 값 유지
+    const refresh = () =>
+      fetchHandovers()
+        .then((list) => {
+          if (cancelled) return;
+          const ids = list.map((h) => h.projectId).filter((id) => id != null).map(String);
+          const remembered = readLastProjectId();
+          const next = ids.includes(remembered) ? remembered : ids[0] ?? null;
+          setLastProjectId(next);
+          saveLastProjectId(next);
+        })
+        .catch(() => {}); // 실패하면 이전 값 유지
+    refresh();
+    window.addEventListener(HANDOVERS_CHANGED, refresh);
     return () => {
       cancelled = true;
+      window.removeEventListener(HANDOVERS_CHANGED, refresh);
     };
   }, [urlProjectId, pathname]);
   const projectId = urlProjectId ?? lastProjectId;

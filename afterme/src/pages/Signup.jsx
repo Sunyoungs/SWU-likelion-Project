@@ -1,9 +1,10 @@
 import { useId, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import styles from './Signup.module.css';
 import airplaneImg from '../assets/images/login-airplane.svg';
 import mainlogo from '../assets/images/Main_black_logo.svg';
 import { signup } from '../api/auth';
+import { readPendingInvite } from '../utils/inviteFlow';
 
 // API 명세(POST /api/auth/signup)와 같은 규칙
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -74,6 +75,9 @@ export default function Signup() {
   const [errors, setErrors] = useState({});
   const [isLoading, setIsLoading] = useState(false);
   const [formError, setFormError] = useState(''); // 특정 칸이 아닌 전체 에러 (서버 오류 등)
+  // 초대 코드 화면(또는 그 흐름의 로그인 화면)에서 넘어온 경우에만 초대 안내를 보여 줘요
+  const location = useLocation();
+  const invitePending = location.state?.from === '/invite' && Boolean(readPendingInvite());
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -115,7 +119,9 @@ export default function Signup() {
         name: values.name.trim(),
       });
       // 가입 완료 → 로그인 화면으로 (가입한 이메일을 넘겨 두면 로그인 칸에 미리 채울 수 있음)
-      navigate('/login', { state: { signupEmail: values.email.trim() } });
+      navigate('/login', {
+        state: { signupEmail: values.email.trim(), ...(invitePending && { from: '/invite' }) },
+      });
     } catch (err) {
       // 서버 응답 형식: { code, message, errors: [{ field, message }] }
       const errorData = err.response?.data;
@@ -181,6 +187,12 @@ export default function Signup() {
             </div>
 
             <form className={styles.form} onSubmit={handleSubmit} noValidate>
+              {/* 초대 코드를 입력하고 넘어온 경우: 로그인 계정 이메일 = 초대받은 이메일이어야 참여할 수 있어요 */}
+              {invitePending && (
+                <p className={styles.inviteNotice} role="note">
+                  초대받은 이메일로 가입해 주세요. 다른 이메일로 가입하면 인수인계에 참여할 수 없어요.
+                </p>
+              )}
               <div className={styles.fields}>
                 <TextField
                   {...fieldProps('email')}

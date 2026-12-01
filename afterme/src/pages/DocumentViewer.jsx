@@ -262,11 +262,15 @@ function DocumentViewer() {
 
   useEffect(() => {
     if (loading || isSearchMode || !topicId || scrolledTopicRef.current === topicId) return;
-    if (!sectionRefs.current[topicId]) return;
+    // 화면 영역 하나에 서버 섹션 여러 개가 묶일 수 있어서(정기 업무 절차 = 절차 + 관련 시스템 도구) sectionIds로도 찾는다
+    const targetKey = sectionRefs.current[topicId]
+      ? topicId
+      : sections.find((s) => s.sectionIds?.includes(String(topicId)))?.key;
+    if (!targetKey || !sectionRefs.current[targetKey]) return;
     scrolledTopicRef.current = topicId;
-    scrollToSection(topicId);
-    flashSection(topicId);
-  }, [loading, isSearchMode, topicId, scrollToSection, flashSection]);
+    scrollToSection(targetKey);
+    flashSection(targetKey);
+  }, [loading, isSearchMode, topicId, sections, scrollToSection, flashSection]);
 
   useEffect(() => {
     if (!pendingScrollKey || isSearchMode) return;

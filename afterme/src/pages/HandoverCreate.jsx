@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import styles from './HandoverCreate.module.css';
 import { ApiError, createHandoverApi } from '../api/handoverCreateApi';
+import { saveInviteCode } from '../utils/inviteCodeStore';
 
 const extra = styles;
 
@@ -18,8 +19,9 @@ const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const ALLOWED_EXT = ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'xlsx'];
 const MAX_FOLLOW_UP = 2;
 
-const MIN_COMPLETION = 70;
-const MIN_QUIZ_CUTOFF = 80;
+// 서버 허용 범위 (PATCH /completion/criteria): 최소 완성도 80~100, 퀴즈 커트라인 70~100
+const MIN_COMPLETION = 80;
+const MIN_QUIZ_CUTOFF = 70;
 const YEAR_COUNT = 5;
 const MAX_DEADLINE_DAYS = 31;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -312,20 +314,22 @@ function DateSelect({ value, onChange, options, placeholder, label, listMax }) {
   );
 }
 
+// 게이지는 디자인대로 0~100 전체를 보여 주고, 최소값(min) 아래로는 내려가지 않게 막아요.
+// (서버 허용 범위를 벗어난 값은 PATCH /completion/criteria 에서 400이 나요)
 function GaugeSlider({ value, min, onChange, label }) {
-  const pct = ((value - min) / (100 - min)) * 100;
   return (
     <div className={styles.dlSliderRow}>
       <input
         type="range"
         className={styles.dlRange}
-        min={min}
+        min={0}
         max={100}
         step={5}
         value={value}
         aria-label={label}
-        style={{ '--pct': `${pct}%` }}
-        onChange={(e) => onChange(Number(e.target.value))}
+        aria-valuemin={min}
+        style={{ '--pct': `${value}%` }}
+        onChange={(e) => onChange(Math.max(min, Number(e.target.value)))}
       />
       <span className={styles.dlPctBadge}>{value}%</span>
     </div>
@@ -675,7 +679,15 @@ export default function HandoverCreate({ accessToken, createdProject, onCreated 
     const pending = filledSuccessors().filter((r) => !s.invitedEmails.has(r.email));
     if (pending.length === 0) return;
 
-    const issued = await api.createInvitations(s.projectId, pending, (email) => s.invitedEmails.add(email), role);
+    const issued = await api.createInvitations(
+      s.projectId,
+      pending,
+      (email, code) => {
+        s.invitedEmails.add(email);
+        saveInviteCode(s.projectId, email, code); // 목록의 '후임자 초대하기' 모달에서 다시 보여 줘요
+      },
+      role
+    );
     const code = Object.values(issued).find(Boolean);
     if (code) setClosing((c) => ({ ...c, inviteCode: c.inviteCode || code }));
   };

@@ -269,3 +269,15 @@
     transition: none;
   }
 }
+/* 초대 코드로 넘어온 경우 안내 */
+.inviteNotice {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background-color: var(--blue-1);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+  word-break: keep-all;
+  color: var(--blue-8);
+}
