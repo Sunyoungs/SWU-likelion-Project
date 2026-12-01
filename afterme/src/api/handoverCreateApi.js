@@ -208,13 +208,17 @@ const normalizeDraft = (sections = []) => {
 
 /* HandoverDraft values → PATCH 의 sections
    서버 섹션 목록을 기준으로 전부 보내요. (빠진 섹션은 서버에서 삭제돼요)
-   화면 항목이 있는 섹션만 content를 바꾸고, REFERENCES 등은 그대로 두되 새 첨부를 연결해요. */
-const valuesToSections = (values, serverSections = [], extraAttachmentIds = []) => {
+   화면 항목이 있는 섹션만 content를 바꾸고, REFERENCES 등은 내용을 그대로 둬요.
+   referenceAttachmentIds: 초안 화면 '참고 자료'에 남아 있는 파일 전체의 첨부 id.
+     후임자는 공개본 섹션에 연결된 첨부만 볼 수 있어서, 참고 자료(없으면 마지막) 섹션의 첨부를 이 목록으로 바꿔요.
+     (초안 화면에서 지운 파일은 여기서 빠져 연결이 해제돼요) null이면 서버 값을 그대로 둬요. */
+const valuesToSections = (values, serverSections = [], referenceAttachmentIds = null) => {
   const refIndex = serverSections.findIndex((s) => upper(s.type) === 'REFERENCES');
   const fileIndex = refIndex >= 0 ? refIndex : serverSections.length - 1;
   return serverSections.map((s, i) => {
     const def = DRAFT_SECTIONS.find((d) => d.type === upper(s.type));
-    const attachmentIds = [...(s.attachmentIds ?? []), ...(i === fileIndex ? extraAttachmentIds : [])];
+    const attachmentIds =
+      i === fileIndex && referenceAttachmentIds ? referenceAttachmentIds : s.attachmentIds ?? [];
     return {
       ...(s.id && { id: s.id }),
       type: s.type,
@@ -519,15 +523,15 @@ export function createHandoverApi(_accessToken) {
        요청: { expectedVersion(초안 revision), title, sections: [{ id?, type, title, content, sortOrder, sourceAnswerRevisionIds, attachmentIds }] }
        저장되면 버전이 1 오르고, 버전이 다르면 409. 빠진 섹션은 삭제돼요.
        응답: 버전 상세 (resourceVersion = 다음 저장·공개에 쓸 버전, sections: id·sortOrder)
-       extraAttachmentIds: 초안 화면에서 새로 올린 첨부 → 참고 자료 섹션에 연결 */
-    saveDraft: async (projectId, documentId, versionId, { expectedVersion, title, values, prevSections, extraAttachmentIds = [] }) => {
+       referenceAttachmentIds: 초안 화면 '참고 자료'에 남아 있는 파일 전체의 첨부 id (valuesToSections 참고) */
+    saveDraft: async (projectId, documentId, versionId, { expectedVersion, title, values, prevSections, referenceAttachmentIds = null }) => {
       const res = await call(() =>
         axiosClient.patch(
           `/handovers/${projectId}/documents/${documentId}/versions/${versionId}`,
           {
             expectedVersion: expectedVersion ?? 0,
             title,
-            sections: valuesToSections(values, prevSections, extraAttachmentIds),
+            sections: valuesToSections(values, prevSections, referenceAttachmentIds),
           },
           opts()
         )
@@ -537,6 +541,17 @@ export function createHandoverApi(_accessToken) {
         sections: res?.sections ? toServerSections(res.sections) : prevSections,
       };
     },
+
+    /* POST /handovers/{projectId}/quiz-generation-jobs → 퀴즈 생성 요청 (202, 비동기)
+       문서 공개는 퀴즈를 자동으로 만들지 않아서, 전임자 화면이 공개 성공 직후에 호출해요.
+       요청: { versionId: 공개된 버전, idempotencyKey } — 같은 요청을 재시도할 때는 같은 키를 써요.
+       응답: Job { jobId, status, quizSetId? ... } (완료를 기다리지 않아요. 퀴즈 목록에 나중에 생겨요) */
+    requestQuizGeneration: (projectId, versionId, idempotencyKey) =>
+      call(() =>
+        axiosClient.post(`/handovers/${projectId}/quiz-generation-jobs`, { versionId, idempotencyKey }, opts())
+      ),
+
+    newIdempotencyKey,
 
     /* POST /handovers/{projectId}/documents/{documentId}/versions/{versionId}/publication → 인수인계서 버전 공개
        요청: { expectedVersion } — 초안의 revision (= 버전 상세·수정 응답의 resourceVersion). 다르면 409. */

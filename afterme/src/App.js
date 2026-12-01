@@ -39,7 +39,7 @@ function App() {
             <Route path="notifications" element={<Notifications />} />
             <Route path="mypage" element={<Mypage />} />
             <Route
-              path="/handovers/create" element={<HandoverFlow organizationId={process.env.REACT_APP_ORGANIZATION_ID} />} />
+              path="/handovers/create" element={<HandoverFlow />} />
             <Route path="handovers/:projectId">
               <Route index element={<Navigate to="documents" replace />} />
               <Route path="tasks/create" element={<TaskCreate />} />

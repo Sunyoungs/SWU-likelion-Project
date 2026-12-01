@@ -355,7 +355,7 @@ const cleanGroups = (items) =>
     )
     .filter((it) => Object.values(it).some((v) => (Array.isArray(v) ? v.length : v)));
 
-export default function HandoverCreate({ organizationId, accessToken, createdProject, onCreated }) {
+export default function HandoverCreate({ accessToken, createdProject, onCreated }) {
   const api = useMemo(() => createHandoverApi(accessToken), [accessToken]);
 
   const [step, setStep] = useState(0);
@@ -407,7 +407,9 @@ export default function HandoverCreate({ organizationId, accessToken, createdPro
     projectId: idOf(createdProject),
     deadline: createdProject?.deadline ?? '',
     tasks: [], 
-    uploaded: new Set(), 
+    // 업로드 완료한 파일 (File → 서버 첨부 id). 초안 저장 때 참고 자료 섹션에 연결해야
+    // 후임자에게 보여서 id를 기억해요. 초안 화면에서도 이 Map으로 다시 올리지 않게 해요.
+    uploaded: new Map(),
     sessions: [],
     confirmed: new Set(),
     criteriaSent: '',
@@ -481,9 +483,10 @@ export default function HandoverCreate({ organizationId, accessToken, createdPro
     if (!deadline || deadlineOutOfRange) {
       throw new ApiError(400, `마감일을 오늘부터 31일 후(${maxDeadline})까지로 선택해 주세요.`);
     }
-    // 조직 ID: 내 조직 목록(GET /users/me/organizations)의 첫 조직 → 없으면 .env 값(props)
+    // 조직 ID: 내 조직 목록(GET /users/me/organizations)의 첫 조직
+    // (응답에 조직 이름이 없어 조직을 고르는 화면은 두지 않아요)
     const orgs = await api.getMyOrganizations();
-    const orgId = orgs[0]?.organizationId ?? organizationId;
+    const orgId = orgs[0]?.organizationId;
     if (!orgId) {
       throw new ApiError(400, '소속 조직 정보를 확인할 수 없어요. 관리자에게 문의해 주세요.');
     }
@@ -550,8 +553,8 @@ export default function HandoverCreate({ organizationId, accessToken, createdPro
     const firstTaskId = s.tasks[0]?.taskId;
     for (const f of files) {
       if (s.uploaded.has(f)) continue;
-      await api.uploadAttachment(s.projectId, firstTaskId, f);
-      s.uploaded.add(f);
+      const uploaded = await api.uploadAttachment(s.projectId, firstTaskId, f);
+      s.uploaded.set(f, uploaded?.id ?? null);
     }
 
     for (let i = s.sessions.length; i < s.tasks.length; i += 1) {
@@ -711,6 +714,7 @@ export default function HandoverCreate({ organizationId, accessToken, createdPro
       coreRoles, weekly, monthly, semester, contacts,
       successors: closing.successors, answeredCount,
       tasks: s.tasks, sessions: s.sessions,
+      uploadedFiles: s.uploaded, // File → 첨부 id (HandoverFlow가 초안 저장 때 사용)
       invited: s.invitedEmails.size > 0, inviteCode: closing.inviteCode,
     });
 
@@ -838,7 +842,7 @@ export default function HandoverCreate({ organizationId, accessToken, createdPro
                     )}
                     <p className={styles.dlHint}>
                       {deadlineLocked
-                        ? '인수인계가 만들어진 뒤에는 마감일을 바꿀 수 없어요. 연장이 필요하면 관리자(회장)에게 요청하세요.'
+                        ? '인수인계가 만들어진 뒤에는 여기서 마감일을 바꿀 수 없어요. 연장이 필요하면 인수인계 목록의 \'기간 연장하기\'에서 연장할 수 있어요.'
                         : '오늘 이후 최대 31일까지 설정할 수 있어요. 다음 단계로 넘어가면 바꿀 수 없으니 확인해 주세요.'}
                     </p>
                     {deadlineOutOfRange && (
@@ -1091,7 +1095,7 @@ export default function HandoverCreate({ organizationId, accessToken, createdPro
                       <span>{deadline ? deadline.replaceAll('-', '.') : '-'}</span>
                       {dLabel && <strong className={styles.dlDday}>{dLabel}</strong>}
                     </div>
-                    <p className={styles.dlHint}>1단계에서 정한 마감일이에요. 연장이 필요하면 관리자(회장)에게 요청하세요.</p>
+                    <p className={styles.dlHint}>1단계에서 정한 마감일이에요. 연장이 필요하면 인수인계 목록의 '기간 연장하기'에서 연장할 수 있어요.</p>
                   </div>
 
                   <div className={styles.dlBlock}>

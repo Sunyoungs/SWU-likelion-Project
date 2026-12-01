@@ -513,7 +513,8 @@ export const fetchHandoverStatus = async (projectId, project) => {
 // PATCH /handovers/{projectId}/deadline
 // 요청: { deadline: 'YYYY-MM-DD', reason, expectedVersion } (expectedVersion = 프로젝트 resourceVersion)
 // 목록 응답에는 resourceVersion이 없어서, 주지 않으면 상세를 먼저 조회해 최신 버전을 쓴다.
-// 실패: 403 관리자 아님 / 409 완료 상태·버전 충돌 / 400 기존보다 앞 날짜 등
+// 권한: 해당 프로젝트의 전임자(조직 관리자 권한만으로는 불가)
+// 실패: 403 전임자 아님 / 409 완료 상태·버전 충돌 / 400 기존보다 앞 날짜·오늘+31일 초과 등
 export const extendDeadline = async (projectId, { deadline, reason, expectedVersion }) => {
   if (USE_MOCK) return mockApi.extendDeadline(projectId, deadline);
   const version =

@@ -7,6 +7,7 @@ import SearchImg from '../assets/images/document_search.svg';
 import WarningImg from '../assets/images/document_warning.svg';
 import FileImg from '../assets/images/document_file.svg';
 import DownloadImg from '../assets/images/document_download.svg';
+import DeleteImg from '../assets/images/document_delete.svg';
 import ExternalImg from '../assets/images/document_external.svg';
 import UploadImg from '../assets/images/document_upload.svg';
 import InfoImg from '../assets/images/update_warning.svg';
@@ -73,8 +74,14 @@ const nextVersionLabel = (labels) => {
 const isFileSection = (section) =>
   section.type === 'REFERENCES' || section.key === 'references' || section.attachments.length > 0;
 
+// 수정 여부 판단: 본문과 함께 첨부 목록(삭제 여부)도 비교한다
 const serializeSections = (sections) =>
-  JSON.stringify(sections.map((s) => s.fields.map((f) => f.values.map((v) => v.trim()))));
+  JSON.stringify(
+    sections.map((s) => [
+      s.fields.map((f) => f.values.map((v) => v.trim())),
+      s.attachments.map((a) => a.attachmentId),
+    ])
+  );
 
 const Field = ({ field, editable, keyword, onChange, onAdd }) => {
   const labelId = `label-${field.key}`;
@@ -368,6 +375,17 @@ function DocumentViewer() {
 
   const removePendingFile = (id) => setPendingFiles((prev) => prev.filter((p) => p.id !== id));
 
+  // 기존 첨부 삭제 (전임자). 화면에서만 빼 두고, '확인 → 업데이트' 때 초안 수정(PATCH)의
+  // attachmentIds에서 빠지면서 섹션 연결이 해제된다. 파일 자체는 지우지 않아 이전 공개 버전의 첨부는 그대로 남는다.
+  const removeAttachment = (sectionKey, attachmentId) =>
+    setSections((prev) =>
+      prev.map((s) =>
+        s.key !== sectionKey
+          ? s
+          : { ...s, attachments: s.attachments.filter((a) => a.attachmentId !== attachmentId) }
+      )
+    );
+
   const openFilePicker = () => fileInputRef.current?.click();
 
   const handleConfirm = async () => {
@@ -593,14 +611,26 @@ function DocumentViewer() {
                   <Highlight text={file.fileName} keyword={keyword} />
                 </span>
                 <span className={styles.fileSize}>{formatFileSize(file.size)}</span>
-                <button
-                  type="button"
-                  className={styles.downloadBtn}
-                  onClick={() => handleDownload(file)}
-                  aria-label={`${file.fileName} 다운로드`}
-                >
-                  <img src={DownloadImg} alt="" width={20} height={20} />
-                </button>
+                {/* 전임자(수정 가능 화면)는 삭제, 후임자는 다운로드 */}
+                {isPredecessor ? (
+                  <button
+                    type="button"
+                    className={styles.downloadBtn}
+                    onClick={() => removeAttachment(section.key, file.attachmentId)}
+                    aria-label={`${file.fileName} 삭제`}
+                  >
+                    <img src={DeleteImg} alt="" width={20} height={20} />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={styles.downloadBtn}
+                    onClick={() => handleDownload(file)}
+                    aria-label={`${file.fileName} 다운로드`}
+                  >
+                    <img src={DownloadImg} alt="" width={20} height={20} />
+                  </button>
+                )}
               </li>
             ))}
             {showUpload &&
@@ -614,11 +644,11 @@ function DocumentViewer() {
                   <span className={styles.newBadge}>새 파일</span>
                   <button
                     type="button"
-                    className={styles.removeBtn}
+                    className={styles.downloadBtn}
                     onClick={() => removePendingFile(id)}
                     aria-label={`${file.name} 첨부 취소`}
                   >
-                    삭제
+                    <img src={DeleteImg} alt="" width={20} height={20} />
                   </button>
                 </li>
               ))}
