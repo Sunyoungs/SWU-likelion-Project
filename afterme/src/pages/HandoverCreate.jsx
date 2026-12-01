@@ -37,11 +37,12 @@ const CHECKLIST = [
 ];
 
 const API_ERROR_MESSAGE = {
-  400: '입력값을 다시 확인해 주세요. 마감일과 전임자 선택이 올바른지 확인이 필요해요.',
+  400: '입력값을 다시 확인해 주세요. 마감일이 올바른지 확인이 필요해요.',
   401: '로그인이 만료되었어요. 다시 로그인해 주세요.',
-  403: '이 조직의 관리자만 인수인계서를 만들 수 있어요.',
+  403: '이 조직의 구성원만 인수인계서를 만들 수 있어요.',
   404: '조직 정보를 찾을 수 없어요.',
   409: '현재 상태와 충돌해서 처리하지 못했어요. 새로고침 후 다시 시도해 주세요.',
+  413: '파일은 최대 10MB까지 올릴 수 있어요.',
 };
 const DEFAULT_ERROR = '요청을 처리하지 못했어요. 잠시 후 다시 시도해 주세요.';
 const NETWORK_ERROR = '네트워크 연결을 확인한 뒤 다시 시도해 주세요.';
@@ -354,7 +355,7 @@ const cleanGroups = (items) =>
     )
     .filter((it) => Object.values(it).some((v) => (Array.isArray(v) ? v.length : v)));
 
-export default function HandoverCreate({ organizationId, accessToken, currentMemberId, createdProject, onCreated }) {
+export default function HandoverCreate({ accessToken, createdProject, onCreated }) {
   const api = useMemo(() => createHandoverApi(accessToken), [accessToken]);
 
   const [step, setStep] = useState(0);
@@ -401,26 +402,26 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
   const deadline = toDeadline(closing);
   const setClose = (patch) => setClosing((c) => ({ ...c, ...patch }));
 
-  /* 서버에 이미 만든 것들 (재시도해도 중복 생성되지 않게 ref에 진행 상황을 보관) */
   const serverRef = useRef({
     project: createdProject ?? null,
     projectId: idOf(createdProject),
     deadline: createdProject?.deadline ?? '',
-    tasks: [], // [{ taskId, name }]
-    uploaded: new Set(), // 업로드 완료한 File 객체
-    sessions: [], // [{ taskId, sessionId, questions }]
-    confirmed: new Set(), // 확정 완료한 sessionId
+    tasks: [], 
+    // 업로드 완료한 파일 (File → 서버 첨부 id). 초안 저장 때 참고 자료 섹션에 연결해야
+    // 후임자에게 보여서 id를 기억해요. 초안 화면에서도 이 Map으로 다시 올리지 않게 해요.
+    uploaded: new Map(),
+    sessions: [],
+    confirmed: new Set(),
     criteriaSent: '',
-    invitedEmails: new Set(), // 서버에 후임자로 등록 완료한 이메일
+    invitedEmails: new Set(), 
   });
-  const savedRef = useRef({}); // { [qId]: 마지막으로 서버에 저장한 답변 }
-  const revisionRef = useRef({}); // { [qId]: 마지막으로 받은 답변 버전(revisionNo) → 다음 저장의 expectedRevisionNo }
-  const analyzedRef = useRef({}); // { [qId]: 마지막으로 AI 추가 질문을 요청한 답변 }
+  const savedRef = useRef({}); 
+  const revisionRef = useRef({}); 
+  const analyzedRef = useRef({}); 
 
   const toggleKeyword = (k) =>
     setKeywords((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
 
-  // 마감일은 프로젝트를 만들 때 확정해야 해서 1단계에서 받아요. (아래 deadlineOutOfRange 참고)
   const deadlineReady = !!deadline && deadline >= today && deadline <= maxDeadline;
   const step1Valid = useMemo(
     () => hasText(taskNames) && !!cycle && !!importance && !!org && !!role && deadlineReady,
@@ -436,11 +437,10 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
   const successorsValid = closing.successors.every((r) => {
     const email = r.email.trim();
     const name = r.name.trim();
-    if (!email && !name) return true; // 후임자는 선택 사항
+    if (!email && !name) return true;
     return EMAIL_RE.test(email) && !!name;
   });
   const step4Valid = deadlineReady && emailsValid && successorsValid;
-  // 프로젝트가 만들어진 뒤에는 마감일을 바꿀 수 없어요. (연장은 목록의 '기간 연장하기', 관리자 권한)
   const deadlineLocked = Boolean(serverRef.current.projectId);
   const thisYear = Number(today.slice(0, 4));
   const yearOptions = Array.from({ length: YEAR_COUNT }, (_, i) => String(thisYear + i));
@@ -477,34 +477,33 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
     if (next.length) setFiles((prev) => [...prev, ...next]);
   };
 
-  /* ---------- 서버 준비: 프로젝트 → 업무 → 첨부파일 → 인터뷰(AI 질문) ----------
-     AI 질문을 받으려면 projectId / taskId가 필요해서 2단계 → 3단계 넘어갈 때 만들어요.
-     마감일은 1단계에서 정한 날짜로 만들어요. (서버는 생성 후 마감일을 관리자만, 더 뒤 날짜로만 바꿀 수 있어요) */
   const ensureProject = async () => {
     const s = serverRef.current;
     if (s.projectId) return;
-    if (!organizationId || !currentMemberId) {
-      throw new ApiError(400, '조직·전임자 정보를 확인할 수 없어요. 관리자에게 문의해 주세요.');
-    }
     if (!deadline || deadlineOutOfRange) {
       throw new ApiError(400, `마감일을 오늘부터 31일 후(${maxDeadline})까지로 선택해 주세요.`);
     }
+    // 조직 ID: 내 조직 목록(GET /users/me/organizations)의 첫 조직
+    // (응답에 조직 이름이 없어 조직을 고르는 화면은 두지 않아요)
+    const orgs = await api.getMyOrganizations();
+    const orgId = orgs[0]?.organizationId;
+    if (!orgId) {
+      throw new ApiError(400, '소속 조직 정보를 확인할 수 없어요. 관리자에게 문의해 주세요.');
+    }
     const title = clean(taskNames).join(', ');
+    // 요청자는 서버가 자동으로 전임자로 등록해요. (predecessorMemberIds는 추가 전임자가 있을 때만)
     const project = await api.createProject({
-      organizationId,
+      organizationId: orgId,
       title,
       roleName: role,
       affiliationName: org,
       deadline,
-      predecessorMemberIds: [String(currentMemberId)],
     });
     s.project = project;
     s.projectId = idOf(project);
     s.deadline = project?.deadline ?? deadline;
   };
 
-  /* 업무 등록 본문: 서버는 title / overview / details(문자열)만 받아서,
-     1·2단계의 상세 입력값은 details에 JSON 문자열로 담아요. (TODO(BE 요청 2-5): 저장 형식 확정) */
   const buildTaskBody = (name) => ({
     title: name,
     overview: [
@@ -531,7 +530,6 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
     }),
   });
 
-  /* 서버에 아직 안 보낸 것(새 업무 / 새 파일 / 인터뷰 미시작)이 있는지 */
   const needsSync = () => {
     const s = serverRef.current;
     return (
@@ -542,8 +540,6 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
     );
   };
 
-  /* 이미 보낸 것은 건너뛰고 새로 생긴 것만 보내요. (뒤로 갔다가 업무/파일을 추가한 경우도 반영)
-     참고: 이미 등록된 업무의 수정/삭제, 이미 올린 파일의 삭제는 명세서에 API가 없어 반영하지 않아요. */
   const prepareInterviews = async () => {
     const s = serverRef.current;
     await ensureProject();
@@ -554,12 +550,11 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
       s.tasks.push({ taskId: taskIdOf(task), name: names[i] });
     }
 
-    // 첨부파일은 첫 번째 업무에 붙여요. (업무별로 나누고 싶으면 파일마다 taskId를 고르는 UI가 필요해요)
     const firstTaskId = s.tasks[0]?.taskId;
     for (const f of files) {
       if (s.uploaded.has(f)) continue;
-      await api.uploadAttachment(s.projectId, firstTaskId, f);
-      s.uploaded.add(f);
+      const uploaded = await api.uploadAttachment(s.projectId, firstTaskId, f);
+      s.uploaded.set(f, uploaded?.id ?? null);
     }
 
     for (let i = s.sessions.length; i < s.tasks.length; i += 1) {
@@ -584,7 +579,6 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
     try {
       const all = await prepareInterviews();
 
-      // 이미 화면에 있는 질문/답변은 그대로 두고, 새로 받은 것만 붙여요.
       setQuestions((prev) => {
         const known = new Set(prev.map((q) => q.id));
         return [...prev, ...all.filter((q) => !known.has(q.id))];
@@ -610,7 +604,8 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
   const saveAnswer = async (q) => {
     const content = joinAnswer(answers[q.id]);
     if (!content || savedRef.current[q.id] === content) return;
-    const saved = await api.saveAnswer(serverRef.current.projectId, q, content, revisionRef.current[q.id]);
+    // 첫 저장은 expectedRevisionNo 0 (백엔드 권장), 이후에는 마지막으로 받은 revisionNo
+    const saved = await api.saveAnswer(serverRef.current.projectId, q, content, revisionRef.current[q.id] ?? 0);
     savedRef.current[q.id] = content;
     if (saved?.revisionNo != null) revisionRef.current[q.id] = saved.revisionNo;
   };
@@ -655,7 +650,6 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
     }
   };
 
-  /* 3단계 → 4단계: 모든 답변 저장 후 인터뷰 답변 확정 */
   const goStep3Next = async () => {
     if (!step3Valid || confirming) return;
     const s = serverRef.current;
@@ -676,8 +670,6 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
     }
   };
 
-  /* 아직 서버에 등록하지 않은 후임자만 등록하고, 받은 참여 코드를 화면에 보여줘요.
-     (이미 등록한 후임자는 다시 보내지 않아 중복 등록/409를 막아요) */
   const registerSuccessors = async () => {
     const s = serverRef.current;
     const pending = filledSuccessors().filter((r) => !s.invitedEmails.has(r.email));
@@ -688,7 +680,6 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
     if (code) setClosing((c) => ({ ...c, inviteCode: c.inviteCode || code }));
   };
 
-  /* 후임자 등록 + 참여 코드 발급 */
   const generateCode = async () => {
     const s = serverRef.current;
     if (codeLoading || !s.projectId) return;
@@ -698,7 +689,7 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
       return;
     }
     if (list.every((r) => s.invitedEmails.has(r.email))) {
-      setCodeError(''); // 이미 모두 등록됨 → 다시 만들지 않아요.
+      setCodeError(''); 
       return;
     }
     setCodeLoading(true);
@@ -714,10 +705,6 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
 
   const handleSubmit = async () => {
     if (!step4Valid || submitting) return;
-    if (!currentMemberId) {
-      setSubmitError('전임자 정보를 확인할 수 없어요. 다시 로그인해 주세요.');
-      return;
-    }
 
     const s = serverRef.current;
     const title = clean(taskNames).join(', ');
@@ -727,10 +714,10 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
       coreRoles, weekly, monthly, semester, contacts,
       successors: closing.successors, answeredCount,
       tasks: s.tasks, sessions: s.sessions,
+      uploadedFiles: s.uploaded, // File → 첨부 id (HandoverFlow가 초안 저장 때 사용)
       invited: s.invitedEmails.size > 0, inviteCode: closing.inviteCode,
     });
 
-    /* 부모가 넘겨준(이미 완료된) 프로젝트면 다시 만들지 않고 초안 화면으로만 이동 */
     if (createdProject) {
       const changed =
         title !== createdProject.title ||
@@ -749,15 +736,13 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
     setSubmitError('');
 
     try {
-      await ensureProject(); // 보통은 3단계 진입 때 이미 만들어져 있어요. (마감일도 이때 확정)
+      await ensureProject();
 
       const criteriaKey = `${closing.completion}/${closing.quizCutoff}`;
       if (s.criteriaSent !== criteriaKey) {
         await api.setCriteria(s.projectId, closing);
         s.criteriaSent = criteriaKey;
       }
-
-      // 코드 생성 버튼을 안 눌렀어도, 입력한 후임자는 등록해 둬요. (이미 등록한 사람은 건너뜀)
       await registerSuccessors();
 
       onCreated?.({ ...(s.project ?? {}), id: s.projectId, projectId: s.projectId, title, roleName, deadline }, buildSnapshot());
@@ -857,7 +842,7 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
                     )}
                     <p className={styles.dlHint}>
                       {deadlineLocked
-                        ? '인수인계가 만들어진 뒤에는 마감일을 바꿀 수 없어요. 연장이 필요하면 관리자(회장)에게 요청하세요.'
+                        ? '인수인계가 만들어진 뒤에는 여기서 마감일을 바꿀 수 없어요. 연장이 필요하면 인수인계 목록의 \'기간 연장하기\'에서 연장할 수 있어요.'
                         : '오늘 이후 최대 31일까지 설정할 수 있어요. 다음 단계로 넘어가면 바꿀 수 없으니 확인해 주세요.'}
                     </p>
                     {deadlineOutOfRange && (
@@ -1110,7 +1095,7 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
                       <span>{deadline ? deadline.replaceAll('-', '.') : '-'}</span>
                       {dLabel && <strong className={styles.dlDday}>{dLabel}</strong>}
                     </div>
-                    <p className={styles.dlHint}>1단계에서 정한 마감일이에요. 연장이 필요하면 관리자(회장)에게 요청하세요.</p>
+                    <p className={styles.dlHint}>1단계에서 정한 마감일이에요. 연장이 필요하면 인수인계 목록의 '기간 연장하기'에서 연장할 수 있어요.</p>
                   </div>
 
                   <div className={styles.dlBlock}>

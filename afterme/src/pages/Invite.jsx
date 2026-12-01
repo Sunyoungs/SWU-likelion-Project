@@ -39,11 +39,17 @@ export default function Invite() {
 
   const trimmed = code.trim();
 
-  // 로그인이 필요한 API라 토큰이 없거나 만료되면 로그인 화면으로
+  // 로그인이 필요한 API라 토큰이 없거나 만료되면 로그인 화면으로.
+  // 로그인하면 이 화면으로 돌아오도록 from을 넘긴다 (Login이 로그인 후 from으로 이동)
   const goLogin = useCallback(() => {
     clearTokens();
-    navigate('/login');
+    navigate('/login', { replace: true, state: { from: '/invite' } });
   }, [navigate]);
+
+  // 로그인하지 않은 채 들어오면(로그인 화면의 '초대 코드로 시작') 먼저 로그인하게 한다
+  useEffect(() => {
+    if (!localStorage.getItem('accessToken')) goLogin();
+  }, [goLogin]);
 
   // 입력이 멈추면(0.4초) 자동으로 코드 확인 → 초대받은 조직 표시
   useEffect(() => {
@@ -165,8 +171,9 @@ export default function Invite() {
                     <p className={styles.orgLabel}>초대받은 조직</p>
                     {invite ? (
                       <div className={styles.orgInfo}>
-                        {/* verify 응답: { organizationId, projectId, projectTitle, roleName } */}
-                        <p className={styles.orgName}>{invite.projectTitle ?? invite.organizationName}</p>
+                        {/* verify 응답: { organizationId, organizationName, projectId, projectTitle, roleName }
+                            조직명이 등록되지 않은 프로젝트는 organizationName이 null → 프로젝트 제목으로 대신 표시 */}
+                        <p className={styles.orgName}>{invite.organizationName || invite.projectTitle}</p>
                         {invite.roleName && (
                           <p className={styles.orgRole}>역할 : {invite.roleName}</p>
                         )}

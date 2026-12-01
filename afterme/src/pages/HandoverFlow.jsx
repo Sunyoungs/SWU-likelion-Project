@@ -15,10 +15,10 @@ const PUBLISH_ERROR = {
   409: '현재 상태와 충돌해서 처리하지 못했어요. 새로고침 후 다시 시도해 주세요.',
 };
 
+// 조직 ID는 HandoverCreate가 GET /users/me/organizations 로 찾고,
+// 전임자는 요청자로 서버가 자동 등록해서 조직·멤버 ID를 넘기지 않아요.
 export default function HandoverFlow({
-  organizationId,
   accessToken,
-  currentMemberId,
   onPublished,
   onSaveDraft,
 }) {
@@ -39,8 +39,13 @@ export default function HandoverFlow({
 
   const alive = useRef(true);
   const invited = useRef(new Map());
-  const uploadedHere = useRef(new Set());
+  /* 초안 화면에서 올린 파일 (File → 첨부 id). snapshot.uploadedFiles가 없을 때만 사용 */
+  const uploadedHere = useRef(new Map());
   const published = useRef(false);
+  /* 퀴즈 생성 요청: 공개된 versionId, 재시도에도 같은 키, 요청 성공 여부 */
+  const publishedVersionId = useRef(null);
+  const quizKey = useRef(null);
+  const quizRequested = useRef(false);
 
   useEffect(() => {
     alive.current = true;
@@ -74,24 +79,22 @@ export default function HandoverFlow({
       }
       updateProgress({ done: 3 });
 
-      let { documentId, versionId, draft } = generated;
-      if (!documentId || !versionId) {
-        const docs = await api.getDocuments(projectId);
-        const doc = docs.find((d) => String(d.taskId) === String(taskId)) ?? docs[0];
-        documentId = documentId ?? doc?.documentId ?? doc?.id ?? null;
-        versionId = versionId ?? doc?.latestVersionId ?? doc?.versionId ?? doc?.currentVersionId ?? null;
-      }
-
-      let meta = { documentId, versionId, taskId, revision: 0, title: proj.title ?? '', sections: [] };
-      if (versionId) {
-        const res = await api.getDraft(projectId, taskId, versionId);
-        meta = { ...meta, documentId: documentId ?? res.documentId, revision: res.revision, title: res.title || meta.title, sections: res.sections };
-        if (Object.keys(res.draft).length > 0) draft = res.draft;
-      }
+      // 작업 결과의 documentVersionId로 초안을 조회해 documentId·revision·섹션을 받아요.
+      const { versionId } = generated;
+      if (!versionId) throw new Error('초안 버전을 찾지 못했어요.');
+      const res = await api.getDraft(projectId, taskId, versionId);
+      const meta = {
+        documentId: res.documentId,
+        versionId: res.versionId,
+        taskId,
+        revision: res.revision, // 수정·공개 때 expectedVersion
+        title: res.title || proj.title || '',
+        sections: res.sections, // 수정 때 전체를 다시 보내야 해요 (빠지면 삭제)
+      };
 
       if (!alive.current) return;
       setDocMeta(meta);
-      setAiDraft(draft ?? {});
+      setAiDraft(res.draft);
       updateProgress({ done: 4 });
       await wait(300);
       if (alive.current) setPhase('draft');
@@ -116,36 +119,37 @@ export default function HandoverFlow({
     .filter((s) => s.email.trim())
     .map((s) => ({ email: s.email.trim(), name: s.name.trim() }));
 
-  const uploadNewFiles = async (projectId, files) => {
+  /* 초안 화면 '참고 자료'의 파일을 첫 번째 업무에 올리고, 지금 남아 있는 파일 전체의 첨부 id를 돌려줘요.
+     - 1~4단계에서 이미 올린 파일(snapshot.uploadedFiles: File → id)은 다시 올리지 않아요.
+     - 후임자는 공개본 섹션에 연결된 첨부만 볼 수 있어서, 이 id 목록을 참고 자료 섹션에 연결해요.
+     업무 정보가 없으면 null (서버의 기존 연결을 그대로 둬요) */
+  const syncFiles = async (projectId, files) => {
     const taskId = snapshot?.tasks?.[0]?.taskId;
-    if (!taskId) return;
+    if (!taskId) return null;
     const uploaded = snapshot?.uploadedFiles ?? uploadedHere.current;
     for (const f of files ?? []) {
       if (uploaded.has(f)) continue;
-      await api.uploadAttachment(projectId, taskId, f);
-      uploaded.add(f);
+      const res = await api.uploadAttachment(projectId, taskId, f);
+      uploaded.set(f, res?.id ?? null);
     }
+    return (files ?? []).map((f) => uploaded.get(f)).filter(Boolean);
   };
 
   const saveDraft = async (values, files) => {
     const projectId = project.projectId ?? project.id;
-    await uploadNewFiles(projectId, files);
+    const referenceAttachmentIds = await syncFiles(projectId, files);
+    // 이미 공개한 버전은 수정 요청을 다시 보내지 않아요. (공개 후 수정은 새 버전으로 만들어야 해요)
+    // PATCH .../documents/{documentId}/versions/{versionId} 는 마지막으로 받은 revision을 보내야 해요(다르면 409).
     const meta = docMetaRef.current;
-    if (meta.taskId && meta.versionId && !published.current) {
-      const saved = await api.saveDraft(projectId, meta.taskId, meta.versionId, {
-        revision: meta.revision,
+    if (meta.documentId && meta.versionId && !published.current) {
+      const saved = await api.saveDraft(projectId, meta.documentId, meta.versionId, {
+        expectedVersion: meta.revision,
         title: meta.title || project.title || '인수인계서',
         values,
         prevSections: meta.sections,
+        referenceAttachmentIds,
       });
-      const next = {
-        ...meta,
-        documentId: meta.documentId ?? saved.documentId,
-        revision: saved.revision,
-        sections: saved.sections,
-      };
-      docMetaRef.current = next;
-      setDocMeta(next);
+      setDocMeta({ ...meta, revision: saved.revision, sections: saved.sections });
     }
     await onSaveDraft?.(projectId, values, files);
   };
@@ -165,17 +169,31 @@ export default function HandoverFlow({
         );
       }
 
+      // expectedVersion: 초안의 revision (바로 위 저장으로 갱신된 값)
       const meta = docMetaRef.current;
       if (meta.documentId && meta.versionId && !published.current) {
-        const latest = await api.getProject(projectId);
-        await api.publishDocumentVersion(projectId, meta.documentId, meta.versionId, latest?.resourceVersion);
+        const res = await api.publishDocumentVersion(projectId, meta.documentId, meta.versionId, meta.revision);
         published.current = true;
+        publishedVersionId.current = res?.publishedVersionId ?? meta.versionId;
       }
     } catch (err) {
       if (err instanceof ApiError) {
         throw new Error(PUBLISH_ERROR[err.status] ?? err.message ?? '공개하지 못했어요. 잠시 후 다시 시도해 주세요.');
       }
       throw new Error('네트워크 연결을 확인한 뒤 다시 시도해 주세요.');
+    }
+
+    // 퀴즈 생성: 공개 API는 퀴즈를 자동으로 만들지 않아서, 공개 성공 직후 공개된 versionId로 요청해요.
+    // 실패해도 공개는 이미 끝났으므로, 안내만 띄우고 화면에 남겨 둬요.
+    // 다시 '공개'를 누르면 공개는 건너뛰고 같은 키로 퀴즈 생성만 다시 요청해요.
+    if (published.current && publishedVersionId.current && !quizRequested.current) {
+      quizKey.current = quizKey.current ?? api.newIdempotencyKey();
+      try {
+        await api.requestQuizGeneration(projectId, publishedVersionId.current, quizKey.current);
+        quizRequested.current = true;
+      } catch {
+        throw new Error('인수인계서는 공개됐지만 퀴즈 생성 요청에 실패했어요. 한 번 더 눌러 다시 요청해 주세요.');
+      }
     }
 
     onPublished?.(
@@ -188,9 +206,7 @@ export default function HandoverFlow({
     <>
       <div hidden={phase !== 'form'}>
         <HandoverCreate
-          organizationId={organizationId}
           accessToken={accessToken}
-          currentMemberId={currentMemberId}
           createdProject={project}
           onCreated={handleCreated}
         />

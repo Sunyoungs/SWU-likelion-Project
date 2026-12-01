@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, matchPath, useLocation } from 'react-router-dom';
 import styles from './Sidebar.module.css';
+import { getUnreadCount, onUnreadCount } from '../../api/notification';
 import Arrow1 from '../../assets/images/Main_arrow1.svg';
 import Arrow2 from '../../assets/images/Main_arrow2.svg';
 import Bar from '../../assets/images/Main_lnbBar.svg';
@@ -87,6 +88,24 @@ const Sidebar = () => {
     if (currentGroup === 'qna') setIsQnAOpen(true);
   }, [currentGroup]);
 
+  // 안 읽은 알림 개수: 처음 열 때·화면 이동할 때·창으로 돌아올 때 다시 센다.
+  // 알림 센터에서 읽음 처리하면 그 화면이 보내는 개수로 바로 바꾼다.
+  const [unreadCount, setUnreadCount] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = () =>
+      getUnreadCount()
+        .then((count) => !cancelled && setUnreadCount(count))
+        .catch(() => {}); // 실패하면 이전 값 유지 (빨간 점은 장식이라 오류를 띄우지 않음)
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', refresh);
+    };
+  }, [pathname]);
+  useEffect(() => onUnreadCount(setUnreadCount), []);
+
   const quizzesPath = `/handovers/${projectId}/quizzes`;
   const questionsPath = `/handovers/${projectId}/questions`;
   const questionCreatePath = `${questionsPath}/create`;
@@ -141,10 +160,10 @@ const Sidebar = () => {
           {({ isActive }) => (
             <>
               <MenuLabel label="알림 센터" isActive={isActive} />
-              {/* TODO: 안 읽은 알림 개수 API 연동 */}
-              {!isActive && (
-                <span className={styles.badge}>
-                  +2 <span className={styles.redDot} />
+              {/* 안 읽은 알림이 있을 때만 개수와 빨간 점 표시 (다 읽으면 숨김) */}
+              {!isActive && unreadCount > 0 && (
+                <span className={styles.badge} aria-label={`안 읽은 알림 ${unreadCount}개`}>
+                  +{unreadCount > 99 ? '99' : unreadCount} <span className={styles.redDot} />
                 </span>
               )}
             </>

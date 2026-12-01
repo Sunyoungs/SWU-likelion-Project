@@ -520,18 +520,6 @@
   font-weight: 600;
   color: var(--blue-6);
 }
-.removeBtn {
-  margin-left: auto;
-  padding: 4px 8px;
-  border: 1px solid var(--gray-1);
-  border-radius: 6px;
-  background: white;
-  font-size: 11px;
-  color: var(--pink-6);
-}
-.removeBtn:hover {
-  background-color: var(--pink-1);
-}
 .files + .addRow {
   max-width: 660px;
 }

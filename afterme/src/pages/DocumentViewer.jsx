@@ -7,6 +7,7 @@ import SearchImg from '../assets/images/document_search.svg';
 import WarningImg from '../assets/images/document_warning.svg';
 import FileImg from '../assets/images/document_file.svg';
 import DownloadImg from '../assets/images/document_download.svg';
+import DeleteImg from '../assets/images/document_delete.svg';
 import ExternalImg from '../assets/images/document_external.svg';
 import UploadImg from '../assets/images/document_upload.svg';
 import InfoImg from '../assets/images/update_warning.svg';
@@ -54,23 +55,33 @@ const makeSnippet = (text, keyword, radius = 40) => {
   return `${start > 0 ? '… ' : ''}${value.slice(start, end)}${end < value.length ? ' …' : ''}`;
 };
 
+// 버전 라벨: 서버 versionNo 기준 'v3' (목업은 'v1.2' 형식)
 const parseLabel = (label) => {
-  const m = /v?(\d+)\.(\d+)/.exec(label || '');
-  return m ? [Number(m[1]), Number(m[2])] : null;
+  const m = /v?(\d+)(?:\.(\d+))?/.exec(label || '');
+  return m ? [Number(m[1]), m[2] != null ? Number(m[2]) : null] : null;
 };
 const nextVersionLabel = (labels) => {
   const parsed = labels
     .map(parseLabel)
     .filter(Boolean)
-    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    .sort((a, b) => a[0] - b[0] || (a[1] ?? 0) - (b[1] ?? 0));
   const last = parsed[parsed.length - 1];
-  return last ? `v${last[0]}.${last[1] + 1}` : '새 버전';
+  if (!last) return '새 버전';
+  return last[1] == null ? `v${last[0] + 1}` : `v${last[0]}.${last[1] + 1}`;
 };
 
-const isFileSection = (section) => section.key === 'references' || section.attachments.length > 0;
+// 참고 자료 섹션(서버 type REFERENCES, 목업 key 'references')이나 첨부가 있는 섹션에 파일 영역을 보여 준다
+const isFileSection = (section) =>
+  section.type === 'REFERENCES' || section.key === 'references' || section.attachments.length > 0;
 
+// 수정 여부 판단: 본문과 함께 첨부 목록(삭제 여부)도 비교한다
 const serializeSections = (sections) =>
-  JSON.stringify(sections.map((s) => s.fields.map((f) => f.values.map((v) => v.trim()))));
+  JSON.stringify(
+    sections.map((s) => [
+      s.fields.map((f) => f.values.map((v) => v.trim())),
+      s.attachments.map((a) => a.attachmentId),
+    ])
+  );
 
 const Field = ({ field, editable, keyword, onChange, onAdd }) => {
   const labelId = `label-${field.key}`;
@@ -78,9 +89,12 @@ const Field = ({ field, editable, keyword, onChange, onAdd }) => {
 
   return (
     <div className={styles.field}>
-      <p className={styles.fieldLabel} id={labelId}>
-        {field.label}
-      </p>
+      {/* 서버 섹션은 평문 하나라 라벨이 없다 (목업은 항목별 라벨이 있다) */}
+      {field.label && (
+        <p className={styles.fieldLabel} id={labelId}>
+          {field.label}
+        </p>
+      )}
       <div className={styles.valueList}>
         {values.map((value, idx) => {
           if (editable) {
@@ -88,7 +102,7 @@ const Field = ({ field, editable, keyword, onChange, onAdd }) => {
               className: `${styles.input} ${field.multiline ? styles.multiline : ''}`,
               value,
               placeholder: '입력해 주세요.',
-              'aria-labelledby': labelId,
+              ...(field.label ? { 'aria-labelledby': labelId } : { 'aria-label': '섹션 내용' }),
               onChange: (e) => onChange(idx, e.target.value),
             };
             return field.multiline ? <textarea key={idx} {...common} /> : <input key={idx} {...common} />;
@@ -112,7 +126,7 @@ const Field = ({ field, editable, keyword, onChange, onAdd }) => {
             className={`${styles.addBtn} ${field.multiline ? styles.addBtnMuted : ''}`}
             onClick={onAdd}
             disabled={field.multiline}
-            aria-label={`${field.label} 입력칸 추가`}
+            aria-label={`${field.label || '내용'} 입력칸 추가`}
           >
             추가
           </button>
@@ -361,6 +375,17 @@ function DocumentViewer() {
 
   const removePendingFile = (id) => setPendingFiles((prev) => prev.filter((p) => p.id !== id));
 
+  // 기존 첨부 삭제 (전임자). 화면에서만 빼 두고, '확인 → 업데이트' 때 초안 수정(PATCH)의
+  // attachmentIds에서 빠지면서 섹션 연결이 해제된다. 파일 자체는 지우지 않아 이전 공개 버전의 첨부는 그대로 남는다.
+  const removeAttachment = (sectionKey, attachmentId) =>
+    setSections((prev) =>
+      prev.map((s) =>
+        s.key !== sectionKey
+          ? s
+          : { ...s, attachments: s.attachments.filter((a) => a.attachmentId !== attachmentId) }
+      )
+    );
+
   const openFilePicker = () => fileInputRef.current?.click();
 
   const handleConfirm = async () => {
@@ -397,22 +422,20 @@ function DocumentViewer() {
         uploaded.push(await uploadTaskAttachment(projectId, taskId, file));
       }
 
-      let targetVersionId = version.versionId;
+      // 공개본을 고치면 새 초안을 만들고 그 초안을 수정한다. (새 초안은 섹션 id와 버전 번호가 다르다)
+      let target = { versionId: version.versionId, resourceVersion: version.resourceVersion, sections: originalSections };
       if (version.status === 'PUBLISHED') {
-        const created = await createRevisionDraft(projectId, documentId);
-        targetVersionId = created?.versionId ?? created?.id;
+        const created = await createRevisionDraft(projectId, documentId, version.versionId);
+        target = { versionId: created.versionId, resourceVersion: created.resourceVersion, sections: created.sections };
       }
+      const targetVersionId = target.versionId;
 
-      const existingIds = sections.flatMap((s) => s.attachments.map((a) => a.attachmentId));
       await updateDocumentDraft(projectId, documentId, targetVersionId, {
-        sections: sections.map((s) => ({
-          key: s.key,
-          fields: s.fields.map((f) => ({
-            key: f.key,
-            values: f.values.map((v) => v.trim()).filter(Boolean),
-          })),
-        })),
-        attachmentIds: [...existingIds, ...uploaded.map((a) => a.attachmentId)],
+        expectedVersion: target.resourceVersion,
+        title: version.title,
+        sections,
+        baseSections: target.sections,
+        newAttachmentIds: uploaded.map((a) => a.attachmentId),
       });
 
       setUpdateModal(null);
@@ -424,7 +447,11 @@ function DocumentViewer() {
         setReloadKey((k) => k + 1);
       }
     } catch (err) {
-      setUpdateError(err?.response?.data?.message || '업데이트하지 못했어요. 잠시 후 다시 시도해 주세요.');
+      setUpdateError(
+        err?.response?.status === 409
+          ? '다른 곳에서 먼저 수정됐어요. 새로고침한 뒤 다시 시도해 주세요.'
+          : err?.response?.data?.message || '업데이트하지 못했어요. 잠시 후 다시 시도해 주세요.'
+      );
     } finally {
       setUpdating(false);
     }
@@ -584,14 +611,26 @@ function DocumentViewer() {
                   <Highlight text={file.fileName} keyword={keyword} />
                 </span>
                 <span className={styles.fileSize}>{formatFileSize(file.size)}</span>
-                <button
-                  type="button"
-                  className={styles.downloadBtn}
-                  onClick={() => handleDownload(file)}
-                  aria-label={`${file.fileName} 다운로드`}
-                >
-                  <img src={DownloadImg} alt="" width={20} height={20} />
-                </button>
+                {/* 전임자(수정 가능 화면)는 삭제, 후임자는 다운로드 */}
+                {isPredecessor ? (
+                  <button
+                    type="button"
+                    className={styles.downloadBtn}
+                    onClick={() => removeAttachment(section.key, file.attachmentId)}
+                    aria-label={`${file.fileName} 삭제`}
+                  >
+                    <img src={DeleteImg} alt="" width={20} height={20} />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={styles.downloadBtn}
+                    onClick={() => handleDownload(file)}
+                    aria-label={`${file.fileName} 다운로드`}
+                  >
+                    <img src={DownloadImg} alt="" width={20} height={20} />
+                  </button>
+                )}
               </li>
             ))}
             {showUpload &&
@@ -605,11 +644,11 @@ function DocumentViewer() {
                   <span className={styles.newBadge}>새 파일</span>
                   <button
                     type="button"
-                    className={styles.removeBtn}
+                    className={styles.downloadBtn}
                     onClick={() => removePendingFile(id)}
                     aria-label={`${file.name} 첨부 취소`}
                   >
-                    삭제
+                    <img src={DeleteImg} alt="" width={20} height={20} />
                   </button>
                 </li>
               ))}
@@ -661,7 +700,7 @@ function DocumentViewer() {
                 {isDraft ? '초안' : '공개 승인'}
               </span>
             </div>
-            <p className={styles.versionMeta}>작성자 {version.authorName}</p>
+            <p className={styles.versionMeta}>작성자 {version.authorName || '-'}</p>
             {version.description && <p className={styles.versionDesc}>{version.description}</p>}
             <button
               type="button"

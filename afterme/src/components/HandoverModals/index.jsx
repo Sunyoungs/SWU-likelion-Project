@@ -61,7 +61,7 @@ export const ExtendDeadlineModal = ({ item, onClose, onSubmit }) => {
       const status = err?.response?.status;
       setError(
         status === 403
-          ? '마감일 연장은 조직 관리자만 할 수 있어요. 관리자(회장)에게 요청해 주세요.'
+          ? '마감일 연장은 이 인수인계의 전임자만 할 수 있어요.'
           : status === 409
             ? '이미 완료됐거나 다른 곳에서 변경된 인수인계예요. 새로고침 후 다시 시도해 주세요.'
             : errorMessage(err, '기간을 연장하지 못했어요. 잠시 후 다시 시도해 주세요.')
