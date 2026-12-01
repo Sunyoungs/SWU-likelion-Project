@@ -40,10 +40,16 @@ function QuizResultView({ result }) {
     note: item.aiEvaluation,
   }));
 
-  // 마지막 회차(3회차)면 더 응시할 수 없으므로 재응시 영역을 숨긴다.
+  // 재응시 안내는 가장 최근에 제출한 결과에서만, 남은 응시 횟수가 있을 때만 보여 준다.
   // (서버는 3회차 미통과에도 nextAllowedAt을 주지만 새 응시는 409로 막는다)
-  const retakeAt = attempt != null && attempt >= MAX_ATTEMPTS ? null : result.retakeAt;
-  const nextRound = (attempt ?? 1) + 1;
+  // 응시 기록을 받지 못했으면(retake = null) 회차 번호로만 판단한다.
+  const { retake } = result;
+  const exhausted = retake
+    ? retake.remainingAttempts <= 0 && retake.ongoingRound == null
+    : attempt != null && attempt >= MAX_ATTEMPTS;
+  const showRetake = !exhausted && (!retake || retake.isLatest);
+  const retakeAt = showRetake ? result.retakeAt : null;
+  const nextRound = retake?.ongoingRound ?? (attempt ?? 1) + 1;
 
   // 남은 일수: 서버가 준 재응시 가능 시각까지 (올림). 0 이하면 지금 재응시 가능
   const retakeInDays = retakeAt ? daysUntil(retakeAt) : 0;
@@ -113,14 +119,33 @@ function QuizResultView({ result }) {
               </div>
             </>
           )}
+
+          {exhausted && (!retake || retake.isLatest) && (
+            <>
+              <div className={styles.divider} />
+
+              <div className={styles.retakeBlock}>
+                <div className={styles.blockLabel}>
+                  <img src={CalendarIcon} alt="" className={styles.calendarIcon} />
+                  <span>응시 횟수</span>
+                </div>
+                <p className={styles.retakeDate}>
+                  {MAX_ATTEMPTS} / {MAX_ATTEMPTS}회
+                </p>
+                <p className={styles.note}>응시 횟수를 모두 사용했어요</p>
+              </div>
+            </>
+          )}
         </div>
 
         {retakeAt && (
           <Button
             text={passed ? `${nextRound}차 테스트 보기` : canRetake ? '재응시' : `재응시 (${retakeInDays}일 후)`}
-            variant={canRetake && !passed ? 'primary' : 'white'}
+            // 아직 응시할 수 없으면 목록의 대기 카드처럼 회색 비활성으로 둔다
+            variant={!canRetake ? 'deactivate' : passed ? 'white' : 'primary'}
             className={styles.retakeButton}
             onClick={canRetake ? () => navigate(`/handovers/${projectId}/quizzes/${quizSetId}/attempts`) : undefined}
+            aria-disabled={!canRetake}
           />
         )}
       </div>

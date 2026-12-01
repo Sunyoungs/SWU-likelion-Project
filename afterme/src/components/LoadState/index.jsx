@@ -4,6 +4,8 @@ import styles from './LoadState.module.css';
 import { errorKind } from '../../utils/apiError';
 
 const RETRY_SECONDS = 30;
+// 다시 시도해도 결과가 같은 오류: 로그인 필요(모달이 안내), 없는 데이터, 권한 없음
+const NO_RETRY = ['auth', 'notFound', 'forbidden'];
 
 // '해설을' / '퀴즈를'처럼 마지막 글자 받침에 맞춰 을·를을 붙인다
 function withObject(word) {
@@ -53,10 +55,15 @@ function ErrorState({ error, what, onRetry }) {
         <p className={styles.desc}>
           서버에 연결하지 못했어요. <strong className={styles.count}>{left}초</strong> 뒤에 자동으로 다시 시도할게요.
         </p>
+      ) : kind === 'notFound' ? (
+        // 없는 데이터는 다시 시도해도 같으므로 재시도 버튼을 두지 않는다
+        <p className={styles.desc}>삭제되었거나 주소가 잘못됐을 수 있어요. 목록에서 다시 확인해 주세요.</p>
+      ) : kind === 'forbidden' ? (
+        <p className={styles.desc}>볼 수 있는 권한이 없어요.</p>
       ) : (
         <p className={styles.desc}>잠시 후 다시 시도해 주세요.</p>
       )}
-      {onRetry && kind !== 'auth' && <Button text="지금 다시 시도" variant="white" className={styles.button} onClick={onRetry} />}
+      {onRetry && !NO_RETRY.includes(kind) && <Button text="지금 다시 시도" variant="white" className={styles.button} onClick={onRetry} />}
     </div>
   );
 }

@@ -107,6 +107,7 @@ const normalizeQuiz = (raw, history, teamName) => {
     attempts,
     remainingAttempts: history?.remainingAttempts ?? 0,
     nextAttempt: history ? toNextAttempt(history, attempts) : null,
+    canAttempt: history != null, // 응시 기록을 볼 수 있는 사람(후임자)만 응시할 수 있다
   };
 };
 
@@ -131,6 +132,7 @@ const normalizeResult = (raw, teamName) => {
     attempt: raw.attemptNo ?? null, // n회차
     submittedAt: raw.submittedAt,
     retakeAt: raw.nextAllowedAt ?? null, // 통과하면 null → 재응시 영역을 숨긴다
+    versionId: raw.versionId ?? null, // 근거 섹션이 있는 인수인계서 버전 (해설의 '해당 섹션 다시 읽기')
     correctCount: raw.correctCount,
     totalCount: raw.totalCount,
     passed: raw.passed,
@@ -158,6 +160,22 @@ const normalizeResult = (raw, teamName) => {
   };
 };
 
+// 결과 화면의 재응시 안내에 필요한 응시 기록 요약.
+// - remainingAttempts: 남은 응시 횟수. 0이면 재응시 영역 대신 '모두 사용했어요'를 보여 준다.
+// - isLatest: 이 결과가 가장 최근에 제출한 응시인지. 이전 회차 결과에서는 재응시를 안내하지 않는다.
+// - ongoingRound: 제출하지 않은 응시가 있으면 그 회차 (이어서 풀기)
+// 기록을 받지 못하면(null) 결과 응답만으로 판단한다.
+const toRetake = (history, attemptNo) => {
+  if (!history) return null;
+  const submitted = history.attempts ?? [];
+  const latestNo = submitted.length ? submitted[submitted.length - 1].attemptNo : null;
+  return {
+    remainingAttempts: history.remainingAttempts,
+    isLatest: latestNo == null || latestNo === attemptNo,
+    ongoingRound: history.ongoingAttempt?.attemptNo ?? null,
+  };
+};
+
 // ---------- API ----------
 
 // 퀴즈 목록 조회: 퀴즈 세트 목록 + 세트마다 내 응시 기록
@@ -166,13 +184,14 @@ const normalizeResult = (raw, teamName) => {
 //   id, versionId, questionCount, passingScore, teamName, remainingAttempts,
 //   attempts: [{ attemptId, round, retake, score, total, passed, submittedAt }],  // 제출한 응시만, 최신이 앞
 //   nextAttempt: { round, availableAt, ongoing } | null,                          // 더 응시할 수 없으면 null
+//   canAttempt,                                                                   // false면 전임자처럼 응시할 수 없는 사람
 // }]
 export async function getQuizList(projectId) {
   if (USE_MOCK) {
     return mockQuizPage.items.map((raw) => normalizeQuiz(raw, mockQuizHistory, mockQuizSet.teamName));
   }
   const [page, teamName] = await Promise.all([
-    axiosClient.get(`/handovers/${projectId}/quizzes`, { params: { page: 0, size: 20 } }),
+    axiosClient.get(`/handovers/${projectId}/quizzes`, { params: { page: 0, size: 20 }, skipErrorAlert: true }),
     getTeamName(projectId),
   ]);
   const items = page?.items ?? [];
@@ -222,7 +241,7 @@ export function retryGeneration(projectId, jobId) {
 export async function getAttemptQuestions(projectId, quizSetId, attemptId) {
   if (USE_MOCK) return mockQuizSet;
   const [raw, teamName] = await Promise.all([
-    axiosClient.get(`/handovers/${projectId}/quizzes/${quizSetId}/attempts/${attemptId}`),
+    axiosClient.get(`/handovers/${projectId}/quizzes/${quizSetId}/attempts/${attemptId}`, { skipErrorAlert: true }),
     getTeamName(projectId),
   ]);
   return {
@@ -261,6 +280,8 @@ export async function submitAttempt(projectId, quizSetId, attemptId, answers) {
 //   questions: [...getAttemptQuestions의 questions],                             // 해설: 문제 정의
 //   grading: { [questionId]: { correct, answerIndex?, myIndex?, explanation } }, // 해설: 문항별 채점
 //   weakAreas: [{ topicId, topicName, correct, total }],                         // 해설: 취약 영역 분석
+//   versionId,                                                                   // 퀴즈를 만든 인수인계서 버전
+//   retake: { remainingAttempts, isLatest, ongoingRound } | null,                // 결과 화면의 재응시 안내
 // }
 // - retakeAt이 null이면(통과) 재응시 영역을 숨긴다.
 // - weakAreas의 순서와 영역별 문항 수(total)는 서버가 정해서 내려준다. (프론트에서 계산하지 않는다)
@@ -289,11 +310,15 @@ export async function getAttemptResult(projectId, quizSetId, attemptId) {
       questions,
       grading: mockQuizGrading,
       weakAreas: mockQuizWeakAreas,
+      versionId: null,
+      retake: toRetake(mockQuizHistory, attempt),
     };
   }
-  const [raw, teamName] = await Promise.all([
-    axiosClient.get(`/handovers/${projectId}/quizzes/${quizSetId}/attempts/${attemptId}/result`),
+  const [raw, teamName, history] = await Promise.all([
+    axiosClient.get(`/handovers/${projectId}/quizzes/${quizSetId}/attempts/${attemptId}/result`, { skipErrorAlert: true }),
     getTeamName(projectId),
+    // 재응시 안내에만 쓰므로 기록 조회가 실패해도 결과는 보여 준다
+    getAttemptHistory(projectId, quizSetId).catch(() => null),
   ]);
-  return normalizeResult(raw, teamName);
+  return { ...normalizeResult(raw, teamName), retake: toRetake(history, raw.attemptNo) };
 }
