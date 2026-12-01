@@ -8,7 +8,7 @@ import deadlineIcon from '../assets/images/noti-deadline.svg';
 import quizIcon from '../assets/images/noti-quiz.svg';
 import documentIcon from '../assets/images/noti-document.svg';
 import inviteIcon from '../assets/images/noti-invite.svg';
-import { getNotifications, markNotificationRead } from '../api/notification';
+import { emitUnreadCount, getNotifications, markNotificationRead } from '../api/notification';
 import { clearTokens } from '../api/auth';
 
 const PAGE_SIZE = 6;
@@ -218,6 +218,11 @@ export default function Notifications() {
   const [page, setPage] = useState(1);
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
+
+  // 사이드바 빨간 점에 안 읽은 개수를 바로 반영 (불러오기 전·실패 시에는 보내지 않음)
+  useEffect(() => {
+    if (!isLoading && !loadError) emitUnreadCount(unreadCount);
+  }, [unreadCount, isLoading, loadError]);
 
   const filtered = useMemo(() => {
     const target = FILTERS.find((f) => f.key === filter);
