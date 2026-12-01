@@ -15,10 +15,11 @@ const PUBLISH_ERROR = {
   409: '현재 상태와 충돌해서 처리하지 못했어요. 새로고침 후 다시 시도해 주세요.',
 };
 
+// organizationId: 없으면 HandoverCreate가 GET /users/me/organizations 로 찾아요.
+// 전임자는 요청자로 서버가 자동 등록해서 멤버 ID는 넘기지 않아요.
 export default function HandoverFlow({
   organizationId,
   accessToken,
-  currentMemberId,
   onPublished,
   onSaveDraft,
 }) {
@@ -74,24 +75,22 @@ export default function HandoverFlow({
       }
       updateProgress({ done: 3 });
 
-      let { documentId, versionId, draft } = generated;
-      if (!documentId || !versionId) {
-        const docs = await api.getDocuments(projectId);
-        const doc = docs.find((d) => String(d.taskId) === String(taskId)) ?? docs[0];
-        documentId = documentId ?? doc?.documentId ?? doc?.id ?? null;
-        versionId = versionId ?? doc?.latestVersionId ?? doc?.versionId ?? doc?.currentVersionId ?? null;
-      }
-
-      let meta = { documentId, versionId, taskId, revision: 0, title: proj.title ?? '', sections: [] };
-      if (versionId) {
-        const res = await api.getDraft(projectId, taskId, versionId);
-        meta = { ...meta, documentId: documentId ?? res.documentId, revision: res.revision, title: res.title || meta.title, sections: res.sections };
-        if (Object.keys(res.draft).length > 0) draft = res.draft;
-      }
+      // 작업 결과의 documentVersionId로 초안을 조회해 documentId·revision·섹션을 받아요.
+      const { versionId } = generated;
+      if (!versionId) throw new Error('초안 버전을 찾지 못했어요.');
+      const res = await api.getDraft(projectId, taskId, versionId);
+      const meta = {
+        documentId: res.documentId,
+        versionId: res.versionId,
+        taskId,
+        revision: res.revision, // 수정·공개 때 expectedVersion
+        title: res.title || proj.title || '',
+        sections: res.sections, // 수정 때 전체를 다시 보내야 해요 (빠지면 삭제)
+      };
 
       if (!alive.current) return;
       setDocMeta(meta);
-      setAiDraft(draft ?? {});
+      setAiDraft(res.draft);
       updateProgress({ done: 4 });
       await wait(300);
       if (alive.current) setPhase('draft');
@@ -116,36 +115,36 @@ export default function HandoverFlow({
     .filter((s) => s.email.trim())
     .map((s) => ({ email: s.email.trim(), name: s.name.trim() }));
 
+  /* 초안 화면(5. 참고 자료)에서 새로 추가한 파일을 첫 번째 업무에 업로드하고, 올린 첨부 id를 돌려줘요. */
   const uploadNewFiles = async (projectId, files) => {
     const taskId = snapshot?.tasks?.[0]?.taskId;
-    if (!taskId) return;
+    if (!taskId) return [];
     const uploaded = snapshot?.uploadedFiles ?? uploadedHere.current;
+    const ids = [];
     for (const f of files ?? []) {
       if (uploaded.has(f)) continue;
-      await api.uploadAttachment(projectId, taskId, f);
+      const res = await api.uploadAttachment(projectId, taskId, f);
       uploaded.add(f);
+      if (res?.id) ids.push(res.id);
     }
+    return ids;
   };
 
   const saveDraft = async (values, files) => {
     const projectId = project.projectId ?? project.id;
-    await uploadNewFiles(projectId, files);
+    const newAttachmentIds = await uploadNewFiles(projectId, files);
+    // 이미 공개한 버전은 수정 요청을 다시 보내지 않아요. (공개 후 수정은 새 버전으로 만들어야 해요)
+    // PATCH .../documents/{documentId}/versions/{versionId} 는 마지막으로 받은 revision을 보내야 해요(다르면 409).
     const meta = docMetaRef.current;
-    if (meta.taskId && meta.versionId && !published.current) {
-      const saved = await api.saveDraft(projectId, meta.taskId, meta.versionId, {
-        revision: meta.revision,
+    if (meta.documentId && meta.versionId && !published.current) {
+      const saved = await api.saveDraft(projectId, meta.documentId, meta.versionId, {
+        expectedVersion: meta.revision,
         title: meta.title || project.title || '인수인계서',
         values,
         prevSections: meta.sections,
+        extraAttachmentIds: newAttachmentIds,
       });
-      const next = {
-        ...meta,
-        documentId: meta.documentId ?? saved.documentId,
-        revision: saved.revision,
-        sections: saved.sections,
-      };
-      docMetaRef.current = next;
-      setDocMeta(next);
+      setDocMeta({ ...meta, revision: saved.revision, sections: saved.sections });
     }
     await onSaveDraft?.(projectId, values, files);
   };
@@ -165,10 +164,10 @@ export default function HandoverFlow({
         );
       }
 
+      // expectedVersion: 초안의 revision (바로 위 저장으로 갱신된 값)
       const meta = docMetaRef.current;
       if (meta.documentId && meta.versionId && !published.current) {
-        const latest = await api.getProject(projectId);
-        await api.publishDocumentVersion(projectId, meta.documentId, meta.versionId, latest?.resourceVersion);
+        await api.publishDocumentVersion(projectId, meta.documentId, meta.versionId, meta.revision);
         published.current = true;
       }
     } catch (err) {
@@ -190,7 +189,6 @@ export default function HandoverFlow({
         <HandoverCreate
           organizationId={organizationId}
           accessToken={accessToken}
-          currentMemberId={currentMemberId}
           createdProject={project}
           onCreated={handleCreated}
         />

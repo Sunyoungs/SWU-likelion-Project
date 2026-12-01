@@ -11,17 +11,93 @@ import axiosClient from './axiosClient';
    'single' → POST /invitations { name, email, roleName } 를 후임자마다 한 번씩 (OpenAPI 기준) */
 const INVITATION_MODE = 'single';
 
-/* 인수인계서 초안 섹션 ↔ 초안 화면(HandoverDraft) 필드 키
-   PUT .../draft 의 sections: [{ sectionId, type, title, content }]
-   content 에는 섹션 안 필드들을 JSON 문자열로 담아요. ({ "summary": [...], "deadlines": [...] })
-   TODO(BE 요청 2-8): 섹션 type 값과 content 형식이 확정되면 type 이름을 맞춰요.
-   textKey: 서버 content가 JSON이 아닌 평문이면 이 필드에 통째로 넣어요. */
+/* 인수인계서 초안 섹션(서버) ↔ 초안 화면(HandoverDraft) 필드
+   서버 섹션 type: OVERVIEW, PROCEDURE, TOOLS_ACCOUNTS, CONTACTS, EXCEPTIONS, REFERENCES
+   content는 평문이라, 화면의 짧은 항목은 "라벨: 값" 줄로 적고 나머지 긴 글은 그 아래에 이어 써요.
+     예) 업무명: 신입 기수 모집
+         업무 주기: 매주
+         (빈 줄)
+         ...업무 개요 상세...
+   불러올 때는 그 섹션의 라벨로 시작하는 줄을 해당 항목으로 되돌리고, 나머지 줄은 textKey 항목에 넣어요.
+   - fields: "라벨: 값" 줄로 적는 짧은 항목 (값이 여러 개면 줄도 여러 개)
+   - textKey: 라벨 없이 적는 항목 / textMode 'block'이면 한 덩어리 글, 'lines'이면 한 줄이 값 하나
+   REFERENCES는 화면 항목이 없어 서버 내용을 그대로 두고 첨부만 연결해요. */
 const DRAFT_SECTIONS = [
-  { type: 'OVERVIEW', title: '업무 개요', keys: ['taskNames', 'cycle', 'importance', 'overview'], textKey: 'overview' },
-  { type: 'PROCEDURE', title: '정기 업무 절차', keys: ['summary', 'deadlines', 'tools'], textKey: 'summary' },
-  { type: 'EXCEPTION', title: '예외 상황 대응', keys: ['exTypes', 'exProcedure', 'exTargets'], textKey: 'exProcedure' },
-  { type: 'CONTACT', title: '주요 연락처', keys: ['contactNames', 'contactRoles', 'contactInfos'], textKey: 'contactInfos' },
+  {
+    type: 'OVERVIEW',
+    fields: [
+      { key: 'taskNames', label: '업무명' },
+      { key: 'cycle', label: '업무 주기' },
+      { key: 'importance', label: '중요도' },
+    ],
+    textKey: 'overview',
+    textMode: 'block',
+  },
+  { type: 'PROCEDURE', fields: [{ key: 'deadlines', label: '주요 마감 일정' }], textKey: 'summary', textMode: 'block' },
+  { type: 'TOOLS_ACCOUNTS', fields: [], textKey: 'tools', textMode: 'lines' },
+  {
+    type: 'EXCEPTIONS',
+    fields: [
+      { key: 'exTypes', label: '예외 상황 유형' },
+      { key: 'exTargets', label: '담당 에스컬레이션 대상' },
+    ],
+    textKey: 'exProcedure',
+    textMode: 'block',
+  },
+  {
+    type: 'CONTACTS',
+    fields: [
+      { key: 'contactNames', label: '담당자 이름' },
+      { key: 'contactRoles', label: '소속 및 역할' },
+    ],
+    textKey: 'contactInfos',
+    textMode: 'lines',
+  },
 ];
+
+const valuesOf = (v) =>
+  (Array.isArray(v) ? v : v == null ? [] : [v]).map((x) => String(x ?? '').trim()).filter(Boolean);
+
+/* 화면 values → 섹션 평문 */
+const composeText = (def, values) => {
+  const labeled = def.fields.flatMap((f) => valuesOf(values?.[f.key]).map((v) => `${f.label}: ${v}`));
+  const text = valuesOf(values?.[def.textKey]).join('\n');
+  return [labeled.join('\n'), text].filter(Boolean).join('\n\n');
+};
+
+/* 섹션 평문 → 화면 values (composeText의 반대) */
+const parseText = (def, content = '') => {
+  const out = {};
+  const rest = [];
+  String(content).split('\n').forEach((line) => {
+    const field = def.fields.find((f) => line.startsWith(`${f.label}:`));
+    if (field) out[field.key] = [...(out[field.key] ?? []), line.slice(field.label.length + 1).trim()];
+    else rest.push(line);
+  });
+  const text = rest.join('\n').trim();
+  if (text) out[def.textKey] = def.textMode === 'lines' ? valuesOf(text.split('\n')) : text;
+  return out;
+};
+
+/* 같은 요청을 다시 보낼 때 서버가 중복 생성하지 않도록 쓰는 키 (추가 질문·초안 생성 요청 본문에 필수) */
+const newIdempotencyKey = () =>
+  typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+/* 서버 초안 섹션 → PATCH에 다시 보낼 형태로 보관 (DraftResponse: sectionId·position / 버전 상세: id·sortOrder) */
+const toServerSections = (sections = []) =>
+  sections
+    .map((s, i) => ({
+      id: s.id ?? s.sectionId ?? null,
+      type: s.type,
+      title: s.title,
+      content: s.content ?? '',
+      sortOrder: s.sortOrder ?? s.position ?? i,
+      sourceAnswerRevisionIds: s.sourceAnswerRevisionIds ?? [],
+      attachmentIds: (s.attachments ?? []).map((a) => a.id ?? a.attachmentId),
+    }))
+    .sort((a, b) => a.sortOrder - b.sortOrder);
 
 /* AI job 폴링: 1초 간격, 최대 90회 */
 const JOB_POLL_MS = 1000;
@@ -119,61 +195,37 @@ const normalizeSession = (raw, taskId) => {
   };
 };
 
-const parseJson = (text) => {
-  try {
-    const v = JSON.parse(text);
-    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
-  } catch {
-    return null;
-  }
-};
-
-/* 초안 응답(DraftResponse) → HandoverDraft의 values 키 구조
-   sections: [{ sectionId, type, title, content }] 를 DRAFT_SECTIONS 기준으로 펼쳐요.
-   type이 다르면 같은 순서(title)로라도 맞춰 보고, content가 평문이면 섹션의 textKey에 넣어요. */
-const normalizeDraft = (raw) => {
-  const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+/* 초안 섹션 → HandoverDraft의 values 키 구조 (화면에 없는 섹션은 건너뛰어요) */
+const normalizeDraft = (sections = []) => {
   const mapped = {};
-  const put = (k, v) => {
-    if (v !== undefined && v !== null && v !== '') mapped[k] = v;
-  };
-
-  if (Array.isArray(raw?.sections)) {
-    raw.sections.forEach((s, i) => {
-      const def =
-        DRAFT_SECTIONS.find((d) => d.type === upper(s.type)) ??
-        DRAFT_SECTIONS.find((d) => d.title === s.title) ??
-        DRAFT_SECTIONS[i];
-      if (!def) return;
-      const json = typeof s.content === 'string' ? parseJson(s.content) : isObj(s.content) ? s.content : null;
-      if (json) def.keys.forEach((k) => put(k, json[k]));
-      else put(def.textKey, s.content);
-    });
-    return mapped;
-  }
-
-  // 예전 가정 형식: { content: { taskNames, ... } } 또는 키가 바로 오는 객체
-  const src = isObj(raw?.content) ? raw.content : raw;
-  if (!isObj(src)) return {};
-  DRAFT_SECTIONS.flatMap((d) => d.keys).forEach((k) => put(k, src[k]));
+  sections.forEach((s) => {
+    const def = DRAFT_SECTIONS.find((d) => d.type === upper(s.type));
+    if (!def || !s.content) return;
+    Object.assign(mapped, parseText(def, s.content));
+  });
   return mapped;
 };
 
-/* HandoverDraft values → PUT .../draft 의 sections. 서버가 준 sectionId는 type 기준으로 유지해요. */
-const valuesToSections = (values, prevSections = []) =>
-  DRAFT_SECTIONS.map((def, i) => {
-    const prev =
-      prevSections.find((s) => upper(s.type) === def.type) ??
-      prevSections.find((s) => s.title === def.title) ??
-      prevSections[i];
-    const content = Object.fromEntries(def.keys.map((k) => [k, values?.[k] ?? []]));
+/* HandoverDraft values → PATCH 의 sections
+   서버 섹션 목록을 기준으로 전부 보내요. (빠진 섹션은 서버에서 삭제돼요)
+   화면 항목이 있는 섹션만 content를 바꾸고, REFERENCES 등은 그대로 두되 새 첨부를 연결해요. */
+const valuesToSections = (values, serverSections = [], extraAttachmentIds = []) => {
+  const refIndex = serverSections.findIndex((s) => upper(s.type) === 'REFERENCES');
+  const fileIndex = refIndex >= 0 ? refIndex : serverSections.length - 1;
+  return serverSections.map((s, i) => {
+    const def = DRAFT_SECTIONS.find((d) => d.type === upper(s.type));
+    const attachmentIds = [...(s.attachmentIds ?? []), ...(i === fileIndex ? extraAttachmentIds : [])];
     return {
-      ...(prev?.sectionId && { sectionId: prev.sectionId }),
-      type: prev?.type ?? def.type,
-      title: prev?.title ?? def.title,
-      content: JSON.stringify(content),
+      ...(s.id && { id: s.id }),
+      type: s.type,
+      title: s.title,
+      content: def ? composeText(def, values) : s.content ?? '',
+      sortOrder: s.sortOrder ?? i,
+      sourceAnswerRevisionIds: s.sourceAnswerRevisionIds ?? [],
+      attachmentIds,
     };
   });
+};
 
 const codeOf = (res) =>
   typeof res === 'string'
@@ -198,7 +250,8 @@ export function createHandoverApi(_accessToken) {
 
   /* AI 작업(추가 질문/초안 생성 등)은 비동기 job일 수 있어서, jobId가 오면 완료될 때까지 폴링해요.
      GET /handovers/{projectId}/ai-jobs/{jobId}
-     TODO(BE): status 값(SUCCEEDED/COMPLETED/FAILED 등)과 결과 필드(result) 이름 확인
+     상태: QUEUED / RUNNING / SUCCEEDED / FAILED. 결과는 result 래퍼 없이 data에 종류별 필드로 와요.
+     (추가 질문 followUpQuestionId · 초안 documentVersionId · 퀴즈 quizSetId) 실패 작업만 재시도할 수 있어요.
      idFallback: 응답에 jobId가 없을 때 id를 jobId로 볼지 (세션 응답처럼 id가 다른 뜻이면 false) */
   const waitForJob = async (projectId, first, { idFallback = true } = {}) => {
     const jobId = first?.jobId ?? (idFallback ? first?.id : undefined);
@@ -249,11 +302,11 @@ export function createHandoverApi(_accessToken) {
   };
 
   return {
-    /* POST /handovers → 프로젝트 생성
-       필수: organizationId, title, roleName(직책), deadline(YYYY-MM-DD, 오늘~31일), predecessorMemberIds[]
-       선택: affiliationName(소속·팀), organizationName
-       응답: Project { id, ..., resourceVersion } */
-    createProject: ({ organizationId, title, roleName, affiliationName, deadline, predecessorMemberIds }) =>
+    /* POST /handovers → 프로젝트 생성 (201)
+       필수: organizationId, title, roleName(직책), deadline(YYYY-MM-DD, 서울 기준 오늘~31일 뒤, 양 끝 포함)
+       선택: affiliationName(소속·팀), organizationName(표시할 조직명), predecessorMemberIds(추가 전임자만)
+       요청자는 서버가 자동으로 전임자로 등록해요. 응답: Project { id, ..., resourceVersion } */
+    createProject: ({ organizationId, title, roleName, affiliationName, organizationName, deadline, predecessorMemberIds }) =>
       call(() =>
         axiosClient.post(
           '/handovers',
@@ -262,15 +315,23 @@ export function createHandoverApi(_accessToken) {
             title,
             roleName,
             ...(affiliationName && { affiliationName }),
+            ...(organizationName && { organizationName }),
             deadline,
-            predecessorMemberIds: predecessorMemberIds.map(String),
+            ...(predecessorMemberIds?.length && { predecessorMemberIds: predecessorMemberIds.map(String) }),
           },
           opts()
         )
       ),
 
-    /* GET /handovers/{projectId} → 프로젝트 상세 (공개할 때 최신 resourceVersion을 받기 위해 사용) */
-    getProject: (projectId) => call(() => axiosClient.get(`/handovers/${projectId}`, opts())),
+    /* GET /users/me/organizations → 내가 속한 조직 [{ organizationId, memberId, memberRole }]
+       (백엔드 확인 중인 API · 실패하면 빈 배열) */
+    getMyOrganizations: async () => {
+      try {
+        return asList(await call(() => axiosClient.get('/users/me/organizations', opts())));
+      } catch {
+        return [];
+      }
+    },
 
     /* GET /handovers/{projectId}/tasks → 업무 목록 조회 (응답: 배열) */
     getTasks: async (projectId) => {
@@ -322,7 +383,7 @@ export function createHandoverApi(_accessToken) {
     },
 
     /* PUT /handovers/{projectId}/interviews/{sessionId}/questions/{questionId}/answer → 원본 답변 저장
-       요청: { content, expectedRevisionNo? } (expectedRevisionNo: 마지막으로 받은 답변 버전, 처음 저장이면 생략)
+       요청: { content, expectedRevisionNo } (마지막으로 받은 답변 버전, 첫 저장은 0 권장 · 다르면 409)
        응답: SavedAnswer { answerId, questionId, revisionNo, content, sessionStatus, updatedAt } */
     saveAnswer: (projectId, q, content, expectedRevisionNo) =>
       call(() =>
@@ -333,20 +394,36 @@ export function createHandoverApi(_accessToken) {
         )
       ),
 
-    /* POST /handovers/{projectId}/interviews/{sessionId}/follow-up-jobs → AI 추가 질문
+    /* AI 추가 질문
+       POST /handovers/{projectId}/interviews/{sessionId}/follow-up-jobs { questionId, idempotencyKey } → 202 작업
+       → GET /ai-jobs/{jobId} 로 완료까지 기다린 뒤 data.followUpQuestionId 확인
+         - null: 추가 질문이 필요 없음 → []
+         - 값 있음: GET /interviews/{sessionId} 를 다시 받아 그 질문(parentQuestionId 포함)을 돌려줘요.
+       같은 주제 2회 초과는 409 CONFLICT → 오류가 아니라 '추가 질문 없음'으로 처리해요.
        반환: 해당 질문에 달린 추가 질문 배열 (화면이 새로 생긴 것만 골라 붙여요) */
     requestFollowUps: async (projectId, q) => {
-      const job = await runJob(`follow-up:${q.id}`, projectId, () =>
-        call(() =>
-          axiosClient.post(
-            `/handovers/${projectId}/interviews/${q.sessionId}/follow-up-jobs`,
-            { questionId: q.questionId }, // TODO(BE): 어떤 질문의 추가 질문인지 지정하는 방식 확인
-            opts()
+      let job;
+      try {
+        job = await runJob(`follow-up:${q.id}`, projectId, () =>
+          call(() =>
+            axiosClient.post(
+              `/handovers/${projectId}/interviews/${q.sessionId}/follow-up-jobs`,
+              { questionId: q.questionId, idempotencyKey: newIdempotencyKey() },
+              opts()
+            )
           )
-        )
-      );
-      const list = asList(job?.result?.questions ?? job?.questions ?? job?.result ?? []);
-      return list.map((c) => normalizeQuestion(c, q.sessionId, q.questionId));
+        );
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) return [];
+        throw err;
+      }
+      const followUpId = job?.followUpQuestionId;
+      if (!followUpId) return [];
+
+      const session = await call(() => axiosClient.get(`/handovers/${projectId}/interviews/${q.sessionId}`, opts()));
+      return asList(session?.questions)
+        .filter((c) => String(c.questionId) === String(followUpId) || String(c.parentQuestionId) === String(q.questionId))
+        .map((c) => normalizeQuestion(c, q.sessionId, q.questionId));
     },
 
     /* POST /handovers/{projectId}/interviews/{sessionId}/confirmations → 답변 확정 */
@@ -402,66 +479,67 @@ export function createHandoverApi(_accessToken) {
       return out;
     },
 
-    /* POST /handovers/{projectId}/tasks/{taskId}/document-generation-jobs → 인수인계서 초안 생성 요청
-       (OpenAPI에 아직 없음 · 백엔드 요청 1-4) 완료 결과: { taskId, documentId, versionId } */
+    /* 인수인계서 초안 생성
+       POST /handovers/{projectId}/tasks/{taskId}/document-generation-jobs { idempotencyKey } → 202 작업
+       → GET /ai-jobs/{jobId} 완료 후 data.documentVersionId 가 초안 versionId
+       인터뷰 확정 전(또는 재확정 필요)이면 409. 새 키로 다시 요청하면 별도 DRAFT가 생겨요.
+       documentId는 작업 결과에 없어서 getDraft 응답에서 받아요. */
     generateDocument: async (projectId, taskId) => {
       const job = await runJob(`document:${taskId}`, projectId, () =>
         call(() =>
-          axiosClient.post(`/handovers/${projectId}/tasks/${taskId}/document-generation-jobs`, null, opts())
+          axiosClient.post(
+            `/handovers/${projectId}/tasks/${taskId}/document-generation-jobs`,
+            { idempotencyKey: newIdempotencyKey() },
+            opts()
+          )
         )
       );
-      const result = job?.result ?? job ?? {};
-      const documentId = result.documentId ?? result.document?.id ?? null;
-      const versionId = result.versionId ?? result.version?.id ?? result.latestVersionId ?? null;
-      return { documentId, versionId, draft: normalizeDraft(result) };
+      return { versionId: job?.documentVersionId ?? null };
     },
 
-    /* GET /handovers/{projectId}/documents → 인수인계서 목록 조회 (OpenAPI에 아직 없음 · 백엔드 요청 1-5) */
-    getDocuments: async (projectId) => {
-      const res = await call(() => axiosClient.get(`/handovers/${projectId}/documents`, opts()));
-      return asList(res?.documents ?? res);
-    },
-
-    /* GET /handovers/{projectId}/tasks/{taskId}/documents/versions/{versionId}/draft → 초안 조회
-       응답: DraftResponse { documentId, versionId, taskId, title, revision, updatedAt, sections[] }
-       반환: { documentId, versionId, title, revision, sections(서버 원본), draft(화면 values) } */
+    /* GET /handovers/{projectId}/tasks/{taskId}/documents/versions/{versionId}/draft → 생성 직후 초안 조회
+       응답: DraftResponse { documentId, versionId, taskId, title, revision, sections: [{ sectionId, type, title, content, position, sourceAnswerRevisionIds, attachments }] }
+       반환: { documentId, versionId, title, revision, sections(PATCH용 서버 섹션), draft(화면 values) } */
     getDraft: async (projectId, taskId, versionId) => {
       const res = await call(() =>
         axiosClient.get(`/handovers/${projectId}/tasks/${taskId}/documents/versions/${versionId}/draft`, opts())
       );
+      const sections = toServerSections(res?.sections);
       return {
         documentId: res?.documentId ?? null,
         versionId: res?.versionId ?? versionId,
         title: res?.title ?? '',
         revision: res?.revision ?? 0,
-        sections: res?.sections ?? [],
-        draft: normalizeDraft(res),
+        sections,
+        draft: normalizeDraft(sections),
       };
     },
 
-    /* PUT /handovers/{projectId}/tasks/{taskId}/documents/versions/{versionId}/draft → 초안 수정
-       요청: { revision, title, sections: [{ sectionId?, type, title, content }] } (revision이 다르면 409)
-       반환: getDraft와 같은 모양 (다음 저장에 쓸 revision 포함) */
-    saveDraft: async (projectId, taskId, versionId, { revision, title, values, prevSections }) => {
+    /* PATCH /handovers/{projectId}/documents/{documentId}/versions/{versionId} → 초안 수정
+       요청: { expectedVersion(초안 revision), title, sections: [{ id?, type, title, content, sortOrder, sourceAnswerRevisionIds, attachmentIds }] }
+       저장되면 버전이 1 오르고, 버전이 다르면 409. 빠진 섹션은 삭제돼요.
+       응답: 버전 상세 (resourceVersion = 다음 저장·공개에 쓸 버전, sections: id·sortOrder)
+       extraAttachmentIds: 초안 화면에서 새로 올린 첨부 → 참고 자료 섹션에 연결 */
+    saveDraft: async (projectId, documentId, versionId, { expectedVersion, title, values, prevSections, extraAttachmentIds = [] }) => {
       const res = await call(() =>
-        axiosClient.put(
-          `/handovers/${projectId}/tasks/${taskId}/documents/versions/${versionId}/draft`,
-          { revision: revision ?? 0, title, sections: valuesToSections(values, prevSections) },
+        axiosClient.patch(
+          `/handovers/${projectId}/documents/${documentId}/versions/${versionId}`,
+          {
+            expectedVersion: expectedVersion ?? 0,
+            title,
+            sections: valuesToSections(values, prevSections, extraAttachmentIds),
+          },
           opts()
         )
       );
       return {
-        documentId: res?.documentId ?? null,
-        versionId: res?.versionId ?? versionId,
-        title: res?.title ?? title,
-        revision: res?.revision ?? (revision ?? 0) + 1,
-        sections: res?.sections ?? prevSections ?? [],
-        draft: normalizeDraft(res),
+        revision: res?.resourceVersion ?? (expectedVersion ?? 0) + 1,
+        sections: res?.sections ? toServerSections(res.sections) : prevSections,
       };
     },
 
     /* POST /handovers/{projectId}/documents/{documentId}/versions/{versionId}/publication → 인수인계서 버전 공개
-       요청: { expectedVersion } — 프로젝트 resourceVersion으로 보내요. (TODO(BE 요청 2-9): 의미 확인) */
+       요청: { expectedVersion } — 초안의 revision (= 버전 상세·수정 응답의 resourceVersion). 다르면 409. */
     publishDocumentVersion: (projectId, documentId, versionId, expectedVersion) =>
       call(() =>
         axiosClient.post(

@@ -39,10 +39,8 @@ function App() {
             <Route
               path="/handovers/create"
               element={
-                <HandoverFlow
-                  organizationId={process.env.REACT_APP_ORGANIZATION_ID}
-                  currentMemberId={process.env.REACT_APP_MEMBER_ID}
-                />
+                // 조직 ID는 GET /users/me/organizations 로 찾고, 실패하면 .env 값을 쓴다 (HandoverCreate)
+                <HandoverFlow organizationId={process.env.REACT_APP_ORGANIZATION_ID} />
               }
             />
             <Route path="handovers/:projectId">

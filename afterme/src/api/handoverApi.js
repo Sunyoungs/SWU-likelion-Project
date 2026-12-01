@@ -33,7 +33,8 @@ export const normalizeHandover = (raw = {}) => ({
   organizationName: raw.organizationName ?? '',
   myRole: pickMyRole(raw), // 'PREDECESSOR' | 'SUCCESSOR'
   myRoles: raw.myRoles ?? (raw.myRole ? [raw.myRole] : []),
-  status: raw.status ?? 'IN_PROGRESS', // 'IN_PROGRESS' | 'COMPLETED' (백엔드 enum 확인 필요)
+  // 서버 상태는 DRAFT | COMPLETED. 화면(필터·뱃지)은 진행 중을 IN_PROGRESS로 다룬다.
+  status: !raw.status || raw.status === 'DRAFT' ? 'IN_PROGRESS' : raw.status,
   startDate: raw.startDate ?? raw.createdAt,
   deadline: raw.deadline,
   createdAt: raw.createdAt,
@@ -59,32 +60,92 @@ const normalizeAttachment = (a = {}) => ({
   taskId: a.taskId ?? null,
 });
 
-const normalizeVersionMeta = (raw = {}) => ({
-  versionId: raw.versionId ?? raw.id,
-  versionLabel: raw.versionLabel ?? (raw.versionNumber ? `v${raw.versionNumber}` : 'v1.0'),
-  status: raw.status ?? 'PUBLISHED', // 'DRAFT' | 'PUBLISHED'
-  createdAt: raw.publishedAt ?? raw.createdAt,
-});
+// 버전 목록·상세 공통
+// 상세: DocumentVersionResponse { documentId, versionId, versionNo, status, title, sections, resourceVersion, publishedAt, createdBy, taskId }
+// 이력: DocumentVersionHistoryItem { versionId, versionNo, status, authorName, description(null), createdAt, publishedAt }
+const normalizeVersionMeta = (raw = {}) => {
+  const versionNo = raw.versionNo ?? raw.versionNumber ?? null;
+  return {
+    versionId: raw.versionId ?? raw.id,
+    versionNo,
+    versionLabel: raw.versionLabel ?? (versionNo != null ? `v${versionNo}` : 'v1'),
+    status: raw.status ?? 'PUBLISHED', // 'DRAFT' | 'PUBLISHED'
+    createdAt: raw.publishedAt ?? raw.createdAt,
+    // 초안 수정·공개 때 expectedVersion으로 보내는 버전 번호 (= 초안 revision)
+    resourceVersion: raw.resourceVersion ?? raw.revision ?? null,
+    taskId: raw.taskId ?? null,
+    title: raw.title ?? '',
+  };
+};
+
+// 서버 섹션: { id, type, title, content(평문), sortOrder, sourceAnswerRevisionIds, attachments }
+// 화면(열람·버전 비교·검색)은 fields[]를 읽으므로, 평문 content를 여러 줄 입력칸 하나로 감싼다.
+// key는 섹션 id → Q&A 상세의 '원문 보기'(topicId = sectionId)가 해당 섹션으로 스크롤된다.
+// id·sortOrder·sourceAnswerRevisionIds는 초안 수정(PATCH) 때 그대로 다시 보내야 해서 보관한다.
+const normalizeSection = (s, i) => {
+  const key = String(s.id ?? s.sectionId ?? s.key ?? s.sectionKey ?? `section-${i + 1}`);
+  const fields = Array.isArray(s.fields)
+    ? s.fields.map((f, j) => ({
+        key: f.key ?? `field-${i}-${j}`,
+        label: f.label ?? '',
+        multiline: Boolean(f.multiline),
+        values: Array.isArray(f.values) ? f.values : [f.value ?? ''],
+      }))
+    : [{ key: `${key}-content`, label: '', multiline: true, values: [s.content ?? ''] }];
+  return {
+    key,
+    sectionId: s.id ?? s.sectionId ?? null,
+    type: s.type ?? '',
+    title: s.title ?? '',
+    sortOrder: s.sortOrder ?? s.position ?? i,
+    sourceAnswerRevisionIds: s.sourceAnswerRevisionIds ?? [],
+    basis: s.basis ?? s.evidence ?? '',
+    warning: s.warning ?? null,
+    fields,
+    attachments: (s.attachments ?? []).map(normalizeAttachment),
+  };
+};
 
 export const normalizeVersion = (raw = {}) => ({
   ...normalizeVersionMeta(raw),
-  authorName: raw.authorName ?? raw.author?.name ?? '',
+  authorName: raw.authorName ?? raw.author?.name ?? '', // 상세 응답에는 없어 이력의 값으로 채운다
   description: raw.description ?? raw.changeSummary ?? '',
   acknowledged: Boolean(raw.acknowledged ?? raw.acknowledgedAt),
-  sections: (raw.sections ?? []).map((s, i) => ({
-    key: s.key ?? s.sectionKey ?? `section-${i + 1}`,
-    title: s.title ?? '',
-    basis: s.basis ?? s.evidence ?? '',
-    warning: s.warning ?? null,
-    fields: (s.fields ?? []).map((f, j) => ({
-      key: f.key ?? `field-${i}-${j}`,
-      label: f.label ?? '',
-      multiline: Boolean(f.multiline),
-      values: Array.isArray(f.values) ? f.values : [f.value ?? ''],
-    })),
-    attachments: (s.attachments ?? []).map(normalizeAttachment),
-  })),
+  sections: (raw.sections ?? [])
+    .map(normalizeSection)
+    .sort((a, b) => a.sortOrder - b.sortOrder),
 });
+
+// 화면 섹션 → PATCH 요청의 sections
+// baseSections: 수정할 초안의 서버 섹션. 공개본을 고칠 때는 새로 만든 초안의 섹션(id가 다르다)을 넘긴다.
+// 요청 목록에서 빠진 섹션은 서버에서 삭제되므로 항상 전체를 보낸다.
+// newAttachmentIds: 이번에 올린 파일 → 참고 자료(REFERENCES) 섹션에, 없으면 마지막 섹션에 연결한다.
+const toPatchSections = (sections, baseSections = sections, newAttachmentIds = []) => {
+  const refIndex = sections.findIndex((s) => s.type === 'REFERENCES');
+  const fileIndex = refIndex >= 0 ? refIndex : sections.length - 1;
+  return sections.map((s, i) => {
+    const base =
+      baseSections.find((b) => b.type === s.type && b.sortOrder === s.sortOrder) ??
+      baseSections.find((b) => b.type === s.type) ??
+      baseSections[i];
+    const attachmentIds = [
+      ...s.attachments.map((a) => a.attachmentId),
+      ...(i === fileIndex ? newAttachmentIds : []),
+    ];
+    return {
+      ...(base?.sectionId && { id: base.sectionId }),
+      type: s.type || base?.type || 'REFERENCES',
+      title: s.title,
+      content: s.fields
+        .map((f) => f.values.map((v) => String(v ?? '').trim()).filter(Boolean).join('\n'))
+        .filter(Boolean)
+        .join('\n'),
+      sortOrder: s.sortOrder ?? i,
+      sourceAnswerRevisionIds: base?.sourceAnswerRevisionIds ?? s.sourceAnswerRevisionIds ?? [],
+      attachmentIds,
+    };
+  });
+};
 
 // GET /handovers?page=0&size=100 (organizationId?, status? 선택)
 export const fetchHandovers = async ({ organizationId, status } = {}) => {
@@ -137,7 +198,10 @@ export const joinInvitation = (code) =>
     ? mockApi.joinInvitation(code)
     : axiosClient.post('/handovers-invitations/join', { code }, { skipErrorAlert: true });
 
-// GET /handovers/{projectId}/documents → GET .../documents/{documentId}/versions/{versionId}
+// 문서 열람: GET /documents (목록) → GET /documents/{documentId}/versions (이력) → GET .../versions/{versionId} (상세)
+// 목록 항목은 { id, taskId, publishedVersionId, title }뿐이라,
+// 공개본이 없는 전임자(초안만 있음)는 이력에서 가장 최근 버전을 연다. 후임자는 공개 문서만 목록에 온다.
+// 상세에는 작성자가 없어 이력의 authorName·description을 붙인다.
 export const fetchDocumentView = async (projectId, versionId) => {
   if (USE_MOCK) {
     const res = await mockApi.getDocument(projectId, versionId);
@@ -145,21 +209,33 @@ export const fetchDocumentView = async (projectId, versionId) => {
   }
 
   const docs = toList(
-    await axiosClient.get(`/handovers/${projectId}/documents`, { skipErrorAlert: true })
+    await axiosClient.get(`/handovers/${projectId}/documents`, {
+      params: { page: 0, size: 100 },
+      skipErrorAlert: true,
+    })
   );
-  const doc = docs[0];
+  const doc = docs[0]; // 지금은 인수인계 하나에 문서(업무) 하나를 기준으로 연다
   if (!doc) return null;
 
-  const documentId = doc.documentId ?? doc.id;
-  const targetVersionId =
-    versionId ?? doc.publishedVersionId ?? doc.latestVersionId ?? doc.currentVersionId;
+  const documentId = doc.id ?? doc.documentId;
+  const history = await axiosClient
+    .get(`/handovers/${projectId}/documents/${documentId}/versions`, { skipErrorAlert: true })
+    .then(toList)
+    .catch(() => []);
+
+  const targetVersionId = versionId ?? doc.publishedVersionId ?? history[0]?.versionId;
   if (!targetVersionId) return null;
 
-  const version = await axiosClient.get(
+  const raw = await axiosClient.get(
     `/handovers/${projectId}/documents/${documentId}/versions/${targetVersionId}`,
     { skipErrorAlert: true }
   );
-  return { documentId, taskId: doc.taskId ?? null, version: normalizeVersion(version) };
+  const meta = history.find((h) => String(h.versionId) === String(targetVersionId)) ?? {};
+  return {
+    documentId,
+    taskId: doc.taskId ?? raw?.taskId ?? null,
+    version: normalizeVersion({ ...raw, authorName: meta.authorName, description: meta.description }),
+  };
 };
 
 // GET /handovers/{projectId}/documents/{documentId}/versions
@@ -188,20 +264,37 @@ export const acknowledgeDocument = (projectId, documentId, versionId) =>
         `/handovers/${projectId}/documents/${documentId}/versions/${versionId}/acknowledgement`
       );
 
-// POST .../documents/{documentId}/versions — 공개본 기반 수정 초안 생성
-export const createRevisionDraft = (projectId, documentId) =>
-  USE_MOCK
-    ? mockApi.createRevision()
-    : axiosClient.post(`/handovers/${projectId}/documents/${documentId}/versions`);
+// POST .../documents/{documentId}/versions — 공개본 기반 수정 초안 생성 (전임자)
+// 요청: { baseVersionId: 공개본 versionId } · 응답 201: 새 초안의 버전 상세 (versionId, resourceVersion, sections)
+// 호출할 때마다 새 DRAFT가 생긴다. 기준 버전이 공개 상태가 아니면 409.
+export const createRevisionDraft = async (projectId, documentId, baseVersionId) => {
+  if (USE_MOCK) return normalizeVersion(await mockApi.createRevision());
+  const res = await axiosClient.post(
+    `/handovers/${projectId}/documents/${documentId}/versions`,
+    { baseVersionId },
+    { skipErrorAlert: true }
+  );
+  return normalizeVersion(res);
+};
 
 // PATCH .../versions/{versionId} — 초안 수정
-export const updateDocumentDraft = (projectId, documentId, versionId, body) =>
-  USE_MOCK
-    ? mockApi.updateDraft(versionId, body)
-    : axiosClient.patch(
-        `/handovers/${projectId}/documents/${documentId}/versions/${versionId}`,
-        body
-      );
+// 요청: { expectedVersion(초안 resourceVersion), title, sections: [{ id?, type, title, content, sortOrder, sourceAnswerRevisionIds, attachmentIds }] }
+// 성공하면 버전이 1 오르고, 버전이 다르면 409. 빠진 섹션은 삭제된다.
+// sections: 화면에서 고친 섹션 / baseSections: 수정할 초안의 서버 섹션 / newAttachmentIds: 이번에 올린 첨부
+export const updateDocumentDraft = async (
+  projectId,
+  documentId,
+  versionId,
+  { expectedVersion, title, sections, baseSections, newAttachmentIds = [] }
+) => {
+  if (USE_MOCK) return mockApi.updateDraft(versionId, { sections });
+  const res = await axiosClient.patch(
+    `/handovers/${projectId}/documents/${documentId}/versions/${versionId}`,
+    { expectedVersion: expectedVersion ?? 0, title, sections: toPatchSections(sections, baseSections, newAttachmentIds) },
+    { skipErrorAlert: true }
+  );
+  return normalizeVersion(res);
+};
 
 // 업무 첨부 열기
 // GET /handovers/{projectId}/tasks/{taskId}/attachments/{attachmentId} → 파일 바이트
@@ -326,33 +419,43 @@ export const searchDocument = async ({ projectId, keyword, sections = [] }) => {
   return results;
 };
 
-// 완성도 미충족 항목(unmet[].code) → 화면 표시.
-// TODO(BE 요청 2-11): 코드 목록·문구·배점을 받으면 UNMET_META를 채운다. 모르는 코드는 코드에 든 단어로 분류한다.
+// 완성도 미충족 항목(unmet[].code) → 화면 표시 (백엔드 코드표 기준)
+// target: 이동할 화면 (HandoverStatus의 TARGET_PATH). null이면 현황 화면 자체 정보라 이동하지 않는다.
+// 항목별 배점은 없다. (열람률·체크리스트·퀴즈·질문 해결률이 각각 최대 25점)
 const UNMET_META = {
-  // 예) MISSING_REQUIRED_TASK: { target: 'TASK', categoryLabel: '업무', title: '필수 업무 미등록', description: '', points: 0 },
+  SUCCESSOR_REQUIRED: { target: null, categoryLabel: '초대', title: '후임자 초대 필요' }, // 프로젝트별 초대 화면이 없어 이동하지 않음
+  UNANSWERED_QUESTIONS: { target: 'QNA', categoryLabel: 'Q&A', title: '미답변 질문 있음' },
+  QUESTION_REQUIRED: { target: 'QNA', categoryLabel: 'Q&A', title: '질문 등록 필요' },
+  DOCUMENT_DATA_UNAVAILABLE: { target: null, categoryLabel: '현황', title: '문서 집계 준비 중' },
+  REQUIRED_TASKS_MISSING: { target: 'TASK', categoryLabel: '업무', title: '필수 업무 보완 필요' },
+  REQUIRED_ANSWERS_MISSING: { target: 'TASK', categoryLabel: '인터뷰', title: '필수 인터뷰 답변 필요' },
+  PUBLISHED_DOCUMENT_REQUIRED: { target: 'DOCUMENT', categoryLabel: '문서', title: '공개 문서 필요' },
+  PAGE_VIEW_DATA_UNAVAILABLE: { target: null, categoryLabel: '현황', title: '열람 집계 준비 중' },
+  ALL_PAGES_NOT_VIEWED: { target: 'DOCUMENT', categoryLabel: '문서', title: '미열람 문서 있음' },
+  DOCUMENT_ACKNOWLEDGEMENT_REQUIRED: { target: 'DOCUMENT', categoryLabel: '문서', title: '문서 숙지 확인 필요' },
+  QUIZ_NOT_PASSED: { target: 'QUIZ', categoryLabel: '퀴즈', title: '퀴즈 통과 필요' },
+  REQUIRED_CHECKLIST_INCOMPLETE: { target: 'DOCUMENT', categoryLabel: '체크리스트', title: '미완료 체크리스트 있음' },
+  DOCUMENT_EVIDENCE_INVALID: { target: null, categoryLabel: '현황', title: '문서 집계 확인 필요' },
+  COMPLETENESS_SCORE_UNAVAILABLE: { target: null, categoryLabel: '현황', title: '완성도 산정 대기' },
+  MINIMUM_COMPLETENESS_NOT_MET: { target: null, categoryLabel: '현황', title: '목표 완성도 미달' },
 };
 
-const guessTarget = (code) => {
-  const c = String(code ?? '').toUpperCase();
-  if (c.includes('QUESTION') || c.includes('QNA')) return 'QNA';
-  if (c.includes('QUIZ')) return 'QUIZ';
-  if (c.includes('TASK') || c.includes('INTERVIEW') || c.includes('ANSWER')) return 'TASK';
-  return 'DOCUMENT';
-};
-const TARGET_LABEL = { QNA: 'Q&A', QUIZ: '퀴즈', TASK: '업무', DOCUMENT: '인수인계서' };
-
-const normalizeUnmet = (u, i) => {
-  const meta = UNMET_META[u.code] ?? {};
-  const target = meta.target ?? guessTarget(u.code);
-  return {
-    id: `${u.code}-${u.targetId ?? u.userId ?? i}`,
-    target,
-    categoryLabel: meta.categoryLabel ?? TARGET_LABEL[target],
-    title: meta.title ?? u.code ?? '',
-    description: meta.description ?? '',
-    points: meta.points ?? 0,
-    actionLabel: '작성하러 가기',
-  };
+// 같은 코드가 사람별(userId)로 여러 번 올 수 있어 코드 하나당 한 줄로 합친다.
+const normalizeUnmetList = (unmet = []) => {
+  const byCode = new Map();
+  unmet.forEach((u) => byCode.set(u.code, (byCode.get(u.code) ?? 0) + 1));
+  return [...byCode.entries()].map(([code, count]) => {
+    const meta = UNMET_META[code] ?? { target: null, categoryLabel: '기타', title: code };
+    return {
+      id: code,
+      target: meta.target,
+      categoryLabel: meta.categoryLabel,
+      title: meta.title,
+      description: count > 1 ? `대상 ${count}건` : '',
+      points: 0,
+      actionLabel: meta.target ? '작성하러 가기' : '확인 중',
+    };
+  });
 };
 
 // GET /completion 응답과 프로젝트 정보로 타임라인을 만든다.
@@ -397,10 +500,11 @@ export const fetchHandoverStatus = async (projectId, project) => {
   }
 
   return {
-    score: completeness?.score ?? 0,
+    // 문서·인터뷰 근거 연동 전에는 evaluated: false, score: null → 화면에서 '산정 대기'로 보여 준다
+    score: completeness?.evaluated === false ? null : completeness?.score ?? null,
     targetScore:
       completeness?.minimumCompleteness ?? completion?.criteria?.minimumCompleteness ?? 80,
-    missingItems: (completeness?.unmet ?? []).map(normalizeUnmet),
+    missingItems: normalizeUnmetList(completeness?.unmet),
     milestones: completion?.milestones ?? buildMilestones(completion, project),
     currentStage: buildCurrentStage(completion, completeness),
   };

@@ -57,6 +57,7 @@ const TYPE_MAP = {
   INVITATION: 'invite',
   INVITE: 'invite',
   QUESTION_CREATED: 'question',
+  ANSWER_CREATED: 'answer', // 현재 서버 알림 유형: QUESTION_CREATED, ANSWER_CREATED
   REPLY_CREATED: 'answer',
   QUIZ_AVAILABLE: 'quiz',
 };

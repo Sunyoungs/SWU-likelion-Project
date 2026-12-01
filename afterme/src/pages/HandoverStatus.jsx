@@ -98,8 +98,10 @@ function HandoverStatus() {
 
   const base = `/handovers/${projectId}`;
   const { score, targetScore, missingItems, currentStage } = status;
-  const gap = Math.max(0, targetScore - score);
-  const met = gap === 0;
+  // score가 null이면 서버가 아직 완성도를 산정하지 못한 상태(evaluated: false)
+  const pending = score == null;
+  const gap = pending ? targetScore : Math.max(0, targetScore - score);
+  const met = !pending && gap === 0;
   const ddayText = getDdayText(project.deadline, project.status);
 
   return (
@@ -147,7 +149,7 @@ function HandoverStatus() {
             완성도 점수
           </h2>
           <p className={styles.scoreRow}>
-            <strong className={styles.bigNumber}>{score}점</strong>
+            <strong className={styles.bigNumber}>{pending ? '산정 대기' : `${score}점`}</strong>
             <span className={styles.target}>/ 목표 {targetScore}점</span>
           </p>
 
@@ -158,23 +160,25 @@ function HandoverStatus() {
               aria-valuenow={clamp(score)}
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-label={`완성도 ${score}점, 목표 ${targetScore}점`}
+              aria-label={pending ? `완성도 산정 대기, 목표 ${targetScore}점` : `완성도 ${score}점, 목표 ${targetScore}점`}
             >
               <div className={styles.fill} style={{ width: `${clamp(score)}%` }} />
             </div>
             <span className={styles.flag} style={{ left: `${clamp(targetScore)}%` }}>
               <img src={FlagImg} alt="" width={20} height={20} />
             </span>
-            {!met && (
+            {!met && !pending && (
               <span className={styles.need} style={{ left: `${clamp(targetScore)}%` }}>
                 <strong>+{gap}점</strong> 필요
               </span>
             )}
           </div>
           <p className={styles.scoreHint}>
-            {met
-              ? '목표 점수를 달성했어요! 인수인계를 마무리할 수 있어요.'
-              : `${targetScore}점 달성 시 최종 인수인계 마무리 가능!`}
+            {pending
+              ? '문서·인터뷰 데이터가 모이면 완성도가 자동으로 산정돼요.'
+              : met
+                ? '목표 점수를 달성했어요! 인수인계를 마무리할 수 있어요.'
+                : `${targetScore}점 달성 시 최종 인수인계 마무리 가능!`}
           </p>
         </section>
       </div>
@@ -193,7 +197,9 @@ function HandoverStatus() {
                 <button
                   type="button"
                   className={styles.missingItem}
-                  onClick={() => navigate(`${base}/${TARGET_PATH[item.target] ?? 'documents'}`)}
+                  // target이 없는 항목(집계 대기·목표 미달·후임자 초대)은 이동할 화면이 없다
+                  disabled={!TARGET_PATH[item.target]}
+                  onClick={() => navigate(`${base}/${TARGET_PATH[item.target]}`)}
                 >
                   <img src={WarningImg} alt="" width={20} height={20} className={styles.missingIcon} />
                   <span className={styles.missingBody}>
