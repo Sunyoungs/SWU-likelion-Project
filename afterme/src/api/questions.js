@@ -132,7 +132,7 @@ export async function getMyRole(projectId, { withUserId = false } = {}) {
   if (USE_MOCK) return { role: mockRole, teamName: mockTeamName, ...(withUserId && { userId: mockUserId }) };
   const [{ role, teamName }, user] = await Promise.all([
     getProjectInfo(projectId),
-    withUserId ? axiosClient.get('/users/me') : null,
+    withUserId ? axiosClient.get('/users/me', { skipErrorAlert: true }) : null,
   ]);
   return { role, teamName, ...(withUserId && { userId: user?.id ?? null }) };
 }
@@ -144,7 +144,7 @@ export async function getTopics(projectId) {
   if (USE_MOCK) {
     return Object.entries(mockTopics).map(([id, name]) => ({ topicId: Number(id), topicOrder: Number(id), topicName: name }));
   }
-  const sections = await axiosClient.get(`/handovers/${projectId}/questions/sections`);
+  const sections = await axiosClient.get(`/handovers/${projectId}/questions/sections`, { skipErrorAlert: true });
   return [...(sections ?? [])]
     .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
     .map((s) => ({ topicId: s.sectionId, topicOrder: s.displayOrder ?? null, topicName: s.title }));
@@ -156,7 +156,7 @@ export async function getTopics(projectId) {
 export async function getQuestionList(projectId, { sort = 'latest' } = {}) {
   if (USE_MOCK) return sortQuestions(mockQuestionList, sort);
   const [page, names] = await Promise.all([
-    axiosClient.get(`/handovers/${projectId}/questions`, { params: { page: 0, size: 100 } }),
+    axiosClient.get(`/handovers/${projectId}/questions`, { params: { page: 0, size: 100 }, skipErrorAlert: true }),
     getNames(projectId),
   ]);
   return sortQuestions((page?.items ?? []).map((q) => normalizeQuestion(q, names)), sort);
@@ -180,7 +180,7 @@ export async function getQuestionDetail(projectId, threadId) {
     };
   }
   const [raw, names] = await Promise.all([
-    axiosClient.get(`/handovers/${projectId}/questions/${threadId}`),
+    axiosClient.get(`/handovers/${projectId}/questions/${threadId}`, { skipErrorAlert: true }),
     getNames(projectId),
   ]);
   const question = normalizeQuestion(raw.question, names);

@@ -269,6 +269,7 @@
 
 .bubbleInput {
   display: block;
+  font-family: var(--font-family);
   min-height: 120px;
   resize: vertical;
 }
@@ -311,6 +312,7 @@
 
 .answerInput {
   height: 130px;
+  font-family: var(--font-family);
   padding: 15px;
   border: 1px solid var(--blue-2);
   border-radius: 5px;

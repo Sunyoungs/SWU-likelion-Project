@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import Button from '../components/Button';
 import QnAStatus from '../components/QnAStatus';
@@ -46,15 +46,12 @@ function ThreadMessage({ role, authorName, createdAt, children }) {
 
 function QnADetail() {
   const { projectId, threadId } = useParams();
-  // 답변 등록 · 수정 후 상세와 목록을 다시 불러오기 위한 키
-  const [reloadKey, setReloadKey] = useState(0);
-
   const me$ = useApi(() => getMyRole(projectId, { withUserId: true }), [projectId]);
   const me = me$.data;
-  const { data: questions } = useApi(() => getQuestionList(projectId), [projectId, reloadKey]);
-  const { data: detail, loading, error, reload } = useApi(
+  const questions$ = useApi(() => getQuestionList(projectId), [projectId]);
+  const { data: detail, loading, error, reload, refresh } = useApi(
     () => getQuestionDetail(projectId, threadId),
-    [projectId, threadId, reloadKey],
+    [projectId, threadId],
   );
 
   if (!me) return <LoadState loading={me$.loading} error={me$.error} what="질문" onRetry={me$.reload} />;
@@ -63,12 +60,16 @@ function QnADetail() {
       // 다른 질문으로 이동하면 입력 상태를 초기화한다
       key={threadId}
       me={me}
-      questions={questions ?? []}
+      questions={questions$.data ?? []}
       detail={detail}
       loading={loading}
       error={error}
       onRetry={reload}
-      onChanged={() => setReloadKey((k) => k + 1)}
+      // 답변 등록·수정 뒤에는 보던 화면을 그대로 두고 상세와 목록만 조용히 다시 받는다
+      onChanged={() => {
+        refresh();
+        questions$.refresh();
+      }}
     />
   );
 }
@@ -85,8 +86,13 @@ function QnADetailView({ me, questions, detail, loading, error, onRetry, onChang
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(null);
   const [fileError, setFileError] = useState(null);
-  // 질문 등록·수정 화면에서 첨부 일부를 처리하지 못했을 때 넘겨주는 안내
-  const notice = useLocation().state?.notice ?? null;
+  // 질문 등록·수정 화면에서 첨부 일부를 처리하지 못했을 때 넘겨주는 안내.
+  // 한 번 보여 준 뒤 주소의 state에서 지운다. (새로고침하거나 다시 들어와도 같은 안내가 남지 않도록)
+  const location = useLocation();
+  const [notice] = useState(location.state?.notice ?? null);
+  useEffect(() => {
+    if (location.state?.notice) navigate(location.pathname, { replace: true, state: null });
+  }, [location.state, location.pathname, navigate]);
 
   const open = async (file) => {
     setFileError(null);
@@ -246,7 +252,8 @@ function QnADetailView({ me, questions, detail, loading, error, onRetry, onChang
 
         {/* 오른쪽: 질문 상세 */}
         <section className={styles.main}>
-          {(loading || error) && <LoadState loading={loading} error={error} what="질문" onRetry={onRetry} />}
+          {/* 조용히 다시 받는 동안(detail이 있을 때)은 로딩 화면을 띄우지 않는다 */}
+          {((loading && !detail) || error) && <LoadState loading={loading && !detail} error={error} what="질문" onRetry={onRetry} />}
           {detail && (
             <>
               <div className={styles.content}>

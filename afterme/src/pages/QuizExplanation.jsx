@@ -18,10 +18,17 @@ function QuizExplanation() {
   );
 
   if (loading || error) return <LoadState loading={loading} error={error} what="해설" onRetry={reload} />;
-  return <QuizExplanationView questions={data.questions} grading={data.grading} weakAreas={data.weakAreas} />;
+  return (
+    <QuizExplanationView
+      questions={data.questions}
+      grading={data.grading}
+      weakAreas={data.weakAreas}
+      versionId={data.versionId}
+    />
+  );
 }
 
-function QuizExplanationView({ questions, grading, weakAreas }) {
+function QuizExplanationView({ questions, grading, weakAreas, versionId }) {
   const navigate = useNavigate();
   const { state } = useLocation();
   const { projectId, quizSetId, attemptId } = useParams();
@@ -78,16 +85,16 @@ function QuizExplanationView({ questions, grading, weakAreas }) {
             </ul>
           </section>
 
-          {/* TODO: 인수인계서 열람 화면이 만들어지면 topicId에 해당하는 섹션 위치로 이동 */}
+          {/* 문항의 근거 섹션으로 이동한다. 문서 화면은 state.topicId를 섹션 id로 찾아 스크롤한다.
+              섹션 id는 퀴즈를 만든 버전의 것이라, 그 버전(versionId)의 문서를 연다. */}
           <Button
             text="해당 섹션 다시 읽기"
             variant="primary"
             className={styles.readButton}
             onClick={() =>
-              navigate(`/handovers/${projectId}/documents`, {
+              navigate(`/handovers/${projectId}/documents${versionId ? `?versionId=${versionId}` : ''}`, {
                 state: {
-                  topicId: current.topicId,
-                  sectionId: current.sectionId, // 서버가 주는 근거 섹션 id
+                  topicId: current.sectionId != null ? String(current.sectionId) : null,
                   returnTo: {
                     path: `/handovers/${projectId}/quizzes/${quizSetId}/attempts/${attemptId}/explanations`,
                     state: { questionId: current.id },
@@ -107,7 +114,13 @@ function QuizExplanationView({ questions, grading, weakAreas }) {
             {current.options && (
               <div className={styles.options} role="radiogroup">
                 {current.options.map((option, index) => (
-                  <QuizOption key={option} text={option} variant={getOptionVariant(index)} disabled />
+                  <QuizOption
+                    key={index}
+                    text={option}
+                    variant={getOptionVariant(index)}
+                    checked={index === currentGrading.myIndex}
+                    disabled
+                  />
                 ))}
               </div>
             )}

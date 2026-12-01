@@ -346,3 +346,8 @@
   font-size: 13px;
   color: var(--gray-3);
 }
+
+.option:focus-visible {
+  outline: 2px solid var(--blue-6);
+  outline-offset: -2px;
+}
