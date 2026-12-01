@@ -128,11 +128,10 @@ export default function Signup() {
         return;
       }
       if (errorData.code === 'DUPLICATE_EMAIL') {
-        setErrors({ email: '이미 가입된 이메일입니다.' });
+        setErrors({ email: (<>이미 가입했거나 탈퇴한 이메일이에요.<br />탈퇴한 이메일로는 다시 가입할 수 없어요.</>), });
         document.getElementById('signup-email')?.focus();
         return;
       }
-      // 400 INVALID_INPUT: 서버가 알려준 칸에 에러 표시
       const serverErrors = {};
       (errorData.errors ?? []).forEach(({ field, message }) => {
         if (field in INITIAL_VALUES && !serverErrors[field]) serverErrors[field] = message;
@@ -163,7 +162,6 @@ export default function Signup() {
 
   return (
     <main className={styles.page}>
-      {/* stage: 카드와 종이비행기를 한 덩어리로 묶어, 화면 너비와 상관없이 피그마와 같은 위치 관계 유지 */}
       <div className={styles.stage}>
         <div className={styles.plane} aria-hidden="true">
           <img src={airplaneImg} alt="" />
