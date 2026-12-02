@@ -66,14 +66,15 @@ function QnACreate() {
 }
 
 // 폼을 열기 전에 쓸 수 있는 사람·질문인지 확인한다. (서버도 막지만, 다 쓴 뒤에 거절되지 않도록 먼저 안내)
-// - 질문 등록·수정은 후임자만 할 수 있다.
+// - 질문 등록·수정은 후임자만 할 수 있다. (전임자이면서 후임자인 사람도 후임자 역할로 등록할 수 있다)
 // - 답변이 달린 질문은 답변과 내용이 어긋나지 않도록 수정하지 않는다. (상세 화면에도 수정 버튼이 없다)
 function QnAGate({ me, topics, question }) {
   const navigate = useNavigate();
   const { projectId, threadId } = useParams();
   const listPath = `/handovers/${projectId}/questions`;
+  const canAsk = me.isSuccessor ?? me.role === 'successor';
 
-  if (me.role !== 'successor') {
+  if (!canAsk) {
     return (
       <StateMessage
         title="질문 등록은 후임자만 할 수 있어요"

@@ -132,17 +132,20 @@ const Sidebar = () => {
 
   // 다른 인수인계를 고르면: 프로젝트 화면 안이면 같은 메뉴(문서·Q&A·퀴즈)로 옮기고,
   // 목록·알림처럼 프로젝트 밖 화면이면 이동하지 않고 퀴즈·Q&A 메뉴가 갈 곳만 바꾼다.
+  // 질문 등록 화면은 고른 인수인계의 질문 등록 화면으로 옮긴다 (전임자면 그 화면에서 '후임자만 등록' 안내).
+  // 질문 상세·수정, 퀴즈 응시·결과처럼 특정 항목 화면은 그 인수인계에 같은 항목이 없으니 메뉴 첫 화면으로 간다.
   const switchProject = (id) => {
     setLastProjectId(id);
     saveLastProjectId(id);
     if (!urlProjectId) return;
-    const section = pathname.split('/')[3];
+    const [, , , section, sub] = pathname.split('/');
     const target = projects?.find((p) => String(p.projectId) === id);
     const canSeeStatus = target?.myRoles?.includes('PREDECESSOR');
-    const next =
+    let next =
       ['documents', 'questions', 'quizzes'].includes(section) || (section === 'status' && canSeeStatus)
         ? section
         : 'documents';
+    if (section === 'questions' && sub === 'create') next = 'questions/create';
     navigate(`/handovers/${id}/${next}`);
   };
 
