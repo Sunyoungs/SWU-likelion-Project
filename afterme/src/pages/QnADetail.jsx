@@ -289,7 +289,7 @@ function QnADetailView({ me, questions, detail, loading, error, onRetry, onChang
                       {detail.attachments?.length > 0 && (
                         <div className={styles.attachments}>
                           {detail.attachments.map((file) => (
-                            <AttachmentItem key={file.id} name={file.name} size={file.size} onOpen={file.url ? () => open(file) : undefined} />
+                            <AttachmentItem key={file.id} name={file.name} size={file.size} contentType={file.contentType} onOpen={file.url ? () => open(file) : undefined} />
                           ))}
                         </div>
                       )}
