@@ -4,8 +4,10 @@ import styles from './Login.module.css';
 import airplaneImg from '../assets/images/login-airplane.svg';
 import mainlogo from '../assets/images/Main_black_logo.svg';
 import { login } from '../api/auth';
+import { savePendingInvite } from '../utils/inviteFlow';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 
 // 서버 에러 코드 → 화면 문구 (API 명세 POST /api/auth/login)
 function getLoginErrorMessage(err) {
@@ -28,6 +30,12 @@ export default function Login() {
   const location = useLocation();
   // 회원가입 직후라면 가입한 이메일을 미리 채워 둠
   const [email, setEmail] = useState(location.state?.signupEmail ?? '');
+  // 초대 코드 흐름: 초대 코드 화면(또는 그 화면에서 이어진 회원가입)에서 넘어온 경우에만 (state.from === '/invite')
+  // → 안내 문구를 보여 주고, 로그인 후 초대 코드 화면으로 돌아가 참여해요.
+  // 그냥 로그인 화면에서 로그인하면 평소처럼 인수인계 목록으로 가요. (이메일 제한 없음)
+  const from = location.state?.from;
+  const isInviteFlow = from === '/invite';
+  const notice = isInviteFlow ? '초대받은 이메일 계정으로 로그인해 주세요.' : '';
   const [password, setPassword] = useState('');
   const [error, setError] = useState(''); // 값이 있으면 에러 상태: 핑크 테두리 + 메시지
   const [isLoading, setIsLoading] = useState(false);
@@ -54,7 +62,11 @@ export default function Login() {
     setIsLoading(true);
     try {
       await login({ email: email.trim(), password });
-      navigate('/handovers'); // IA: 인수인계 > 인수인계 목록 (실제 경로에 맞게 수정)
+      // 일반 로그인이면 예전에 입력하다 만 초대 코드는 버려요 (다음에 초대 코드 화면이 엉뚱하게 채워지지 않게)
+      if (!isInviteFlow) savePendingInvite('');
+      // 로그인 완료 → 로딩 화면(3초) → 인수인계 목록 (초대 코드로 로그인했으면 초대 코드 화면으로 돌아가 참여를 마저 해요)
+      // 로그인 화면을 기록에서 빼서 뒤로 가기로 로그인 화면에 돌아오지 않게 해요
+      navigate('/loading', { replace: true, state: { next: from ?? '/handovers' } });
     } catch (err) {
       setError(getLoginErrorMessage(err));
     } finally {
@@ -109,8 +121,8 @@ export default function Login() {
             />
 
             {/* 입력창~버튼 사이 36px 자리에 에러 메시지 노출 (피그마 간격 유지) */}
-            <p className={styles.error} role="alert">
-              {error}
+            <p className={`${styles.error} ${!error && notice ? styles.notice : ''}`} role="alert">
+              {error || notice}
             </p>
 
             <button
@@ -123,7 +135,8 @@ export default function Login() {
           </form>
 
           <p className={styles.links}>
-            <Link to="/join" className={styles.link}>
+            {/* 초대 코드 흐름 중이면 회원가입 → 로그인 → 초대 코드 화면으로 이어지게 표시를 넘겨요 */}
+            <Link to="/join" state={isInviteFlow ? { from: '/invite' } : undefined} className={styles.link}>
               회원가입
             </Link>
             <span>또는</span>

@@ -1,15 +1,16 @@
 import { useId, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import styles from './Signup.module.css';
 import airplaneImg from '../assets/images/login-airplane.svg';
 import mainlogo from '../assets/images/Main_black_logo.svg';
 import { signup } from '../api/auth';
+import { readPendingInvite } from '../utils/inviteFlow';
 
 // API 명세(POST /api/auth/signup)와 같은 규칙
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const EMAIL_MAX = 255;
-// 8–64자, 영문과 숫자를 각각 하나 이상 포함
-const PASSWORD_REGEX = /^(?=.*[A-Za-z])(?=.*\d).{8,64}$/;
+// 8–64자, 영문·숫자·특수문자를 각각 하나 이상 포함 (공백은 특수문자로 세지 않는다)
+const PASSWORD_REGEX = /^(?=.*[A-Za-z])(?=.*\d)(?=.*[^\p{L}\p{N}\s]).{8,64}$/u;
 const PASSWORD_MAX = 64;
 const NAME_MAX = 50;
 
@@ -25,7 +26,7 @@ function validateField(name, values) {
       return '';
     case 'password':
       if (!value) return '비밀번호를 입력해 주세요.';
-      if (!PASSWORD_REGEX.test(value)) return '영문과 숫자를 포함해 8~64자로 입력해 주세요.';
+      if (!PASSWORD_REGEX.test(value)) return '영문, 숫자, 특수문자를 포함해 8~64자로 입력해 주세요.';
       return '';
     case 'passwordConfirm':
       if (!value) return '비밀번호를 한 번 더 입력해 주세요.';
@@ -74,6 +75,9 @@ export default function Signup() {
   const [errors, setErrors] = useState({});
   const [isLoading, setIsLoading] = useState(false);
   const [formError, setFormError] = useState(''); // 특정 칸이 아닌 전체 에러 (서버 오류 등)
+  // 초대 코드 화면(또는 그 흐름의 로그인 화면)에서 넘어온 경우에만 초대 안내를 보여 줘요
+  const location = useLocation();
+  const invitePending = location.state?.from === '/invite' && Boolean(readPendingInvite());
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -115,7 +119,9 @@ export default function Signup() {
         name: values.name.trim(),
       });
       // 가입 완료 → 로그인 화면으로 (가입한 이메일을 넘겨 두면 로그인 칸에 미리 채울 수 있음)
-      navigate('/login', { state: { signupEmail: values.email.trim() } });
+      navigate('/login', {
+        state: { signupEmail: values.email.trim(), ...(invitePending && { from: '/invite' }) },
+      });
     } catch (err) {
       // 서버 응답 형식: { code, message, errors: [{ field, message }] }
       const errorData = err.response?.data;
@@ -128,11 +134,10 @@ export default function Signup() {
         return;
       }
       if (errorData.code === 'DUPLICATE_EMAIL') {
-        setErrors({ email: '이미 가입된 이메일입니다.' });
+        setErrors({ email: (<>이미 가입했거나 탈퇴한 이메일이에요.<br />탈퇴한 이메일로는 다시 가입할 수 없어요.</>), });
         document.getElementById('signup-email')?.focus();
         return;
       }
-      // 400 INVALID_INPUT: 서버가 알려준 칸에 에러 표시
       const serverErrors = {};
       (errorData.errors ?? []).forEach(({ field, message }) => {
         if (field in INITIAL_VALUES && !serverErrors[field]) serverErrors[field] = message;
@@ -163,7 +168,6 @@ export default function Signup() {
 
   return (
     <main className={styles.page}>
-      {/* stage: 카드와 종이비행기를 한 덩어리로 묶어, 화면 너비와 상관없이 피그마와 같은 위치 관계 유지 */}
       <div className={styles.stage}>
         <div className={styles.plane} aria-hidden="true">
           <img src={airplaneImg} alt="" />
@@ -183,6 +187,12 @@ export default function Signup() {
             </div>
 
             <form className={styles.form} onSubmit={handleSubmit} noValidate>
+              {/* 초대 코드를 입력하고 넘어온 경우: 로그인 계정 이메일 = 초대받은 이메일이어야 참여할 수 있어요 */}
+              {invitePending && (
+                <p className={styles.inviteNotice} role="note">
+                  초대받은 이메일로 가입해 주세요. 다른 이메일로 가입하면 인수인계에 참여할 수 없어요.
+                </p>
+              )}
               <div className={styles.fields}>
                 <TextField
                   {...fieldProps('email')}
@@ -196,7 +206,7 @@ export default function Signup() {
                   {...fieldProps('password')}
                   label="비밀번호"
                   type="password"
-                  placeholder="영문, 숫자 포함 8자 이상"
+                  placeholder="영문, 숫자, 특수문자 포함 8자 이상"
                   autoComplete="new-password"
                   maxLength={PASSWORD_MAX}
                 />

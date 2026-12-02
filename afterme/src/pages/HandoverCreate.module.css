@@ -866,9 +866,10 @@
 .dlCodeBox {
   display: flex;
   align-items: center;
-  width: 235px;
-  height: 40px;
-  padding: 0 12px;
+  gap: 10px;
+  width: 360px;
+  min-height: 40px;
+  padding: 8px 12px;
   border-radius: 4px;
   background: var(--blue-1);
   color: var(--gray-6);
@@ -891,5 +892,56 @@
   background: var(--gray-3);
 }
 .dlCodeBtn:disabled {
+  cursor: wait;
+}
+.dlCodeOwner {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--blue-6);
+}
+.dlCodeText {
+  min-width: 0;
+  font-size: 13px;
+  word-break: break-all;
+}
+.dlCodeEmpty {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--gray-3);
+}
+/* 발급 후: 코드 복사 (복사 직후 3초간 초록 '복사 완료') */
+.dlCopyBtn {
+  min-width: 112px;
+  background: var(--blue-6);
+}
+.dlCopyBtn:hover:not(:disabled) {
+  background: var(--blue-8);
+}
+.dlCopyDone,
+.dlCopyDone:hover:not(:disabled) {
+  background: var(--green-6);
+}
+/* 초대 코드 아래: 만료 시각 · 메일 발송 실패 시 다시 보내기 */
+.dlCodeMeta {
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: var(--gray-3);
+}
+.dlMailFail {
+  color: var(--pink-6);
+}
+.dlResendBtn {
+  margin-left: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--blue-6);
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.dlResendBtn:disabled {
+  color: var(--gray-3);
   cursor: wait;
 }

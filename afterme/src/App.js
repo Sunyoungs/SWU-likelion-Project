@@ -4,8 +4,9 @@ import styles from './App.module.css';
 import Layout from "./components/Layout";
 import Login from './pages/Login';
 import Signup from './pages/Signup';
+import Invite from './pages/Invite';
 import HandoverList from './pages/HandoverList';
-import HandoverCreate from './pages/HandoverCreate';
+import HandoverFlow from './pages/HandoverFlow';
 import TaskCreate from './pages/TaskCreate';
 import Interview from './pages/Interview';
 import DocumentViewer from './pages/DocumentViewer';
@@ -15,7 +16,7 @@ import QuizResult from './pages/QuizResult';
 import QuizExplanation from './pages/QuizExplanation';
 import QnA from './pages/QnA';
 import Mypage from './pages/Mypage';
-import Loading from './pages/Loading';
+import { LoginLoading } from './pages/Loading';
 import Notifications from './pages/Notifications';
 import QnACreate from './pages/QnACreate';
 import QnADetail from './pages/QnADetail';
@@ -31,15 +32,15 @@ function App() {
           <Route path="/" element={<Login />} />
           <Route path="/login" element={<Login />} />
           <Route path="/join" element={<Signup />} />
-          <Route path="/loading" element={<Loading />} />
-
+          <Route path="/invite" element={<Invite />} />
+          <Route path="/loading" element={<LoginLoading />} />
           <Route element={<Layout />}>
             <Route path="/handovers" element={<HandoverList />} />
             <Route path="notifications" element={<Notifications />} />
             <Route path="mypage" element={<Mypage />} />
-            <Route path="handovers/create" element={<HandoverCreate />} />
+            <Route
+              path="/handovers/create" element={<HandoverFlow />} />
             <Route path="handovers/:projectId">
-              {/* /handovers/:projectId 만 입력하면 인수인계서 열람 화면으로 이동 */}
               <Route index element={<Navigate to="documents" replace />} />
               <Route path="tasks/create" element={<TaskCreate />} />
               <Route path="tasks/:taskId/interviews" element={<Interview />} />
@@ -47,17 +48,15 @@ function App() {
               <Route path="documents/versions" element={<DocumentVersions />} />
               <Route path="status" element={<HandoverStatus />} />
               <Route path="questions" element={<QnA />} />
-              <Route path="questions/create" element={<QnACreate />} /> {/* 퀴즈 생성도 API 명세서에 없어서 임의로 작성 */}
+              <Route path="questions/create" element={<QnACreate />} />
               <Route path="questions/:threadId" element={<QnADetail />} />
-              <Route path="questions/:threadId/edit" element={<QnACreate />} /> {/* 질문 수정 화면 (PATCH questions/{threadId}) */}
+              <Route path="questions/:threadId/edit" element={<QnACreate />} />
               <Route path="quizzes" element={<QuizList />} />
               <Route path="quizzes/:quizSetId/attempts" element={<QuizSession />} />
-              <Route path="quizzes/:quizSetId/attempts/:attemptId" element={<QuizResult />} /> {/* 채점 결과도 API 명세서에 없어서 임의로 작성 */}
-              <Route path="quizzes/:quizSetId/attempts/:attemptId/explanations" element={<QuizExplanation />} /> {/* 해설도 API 명세서에 없어서 임의로 작성 */}
+              <Route path="quizzes/:quizSetId/attempts/:attemptId" element={<QuizResult />} />
+              <Route path="quizzes/:quizSetId/attempts/:attemptId/explanations" element={<QuizExplanation />} /> 
             </Route>
           </Route>
-
-          {/* 정의되지 않은 모든 경로 → 404 안내 화면 */}
           <Route path="*" element={<NotFound />} />
         </Routes>
       </div>

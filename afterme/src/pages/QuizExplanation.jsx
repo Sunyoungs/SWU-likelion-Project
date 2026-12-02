@@ -6,29 +6,36 @@ import QuizNumber from '../components/QuizNumber';
 import QuizOption from '../components/QuizOption';
 import QuizQuestionCard from '../components/QuizQuestionCard';
 import styles from './QuizExplanation.module.css';
-import { getAttemptResult, TYPE_LABEL } from '../api/quiz';
+import { getAttemptResult, questionTypeLabel } from '../api/quiz';
+import LoadState from '../components/LoadState';
 import { useApi } from '../hooks/useApi';
 
 function QuizExplanation() {
   const { projectId, quizSetId, attemptId } = useParams();
-  const { data, error } = useApi(
+  const { data, loading, error, reload } = useApi(
     () => getAttemptResult(projectId, quizSetId, attemptId),
     [projectId, quizSetId, attemptId],
   );
 
-  if (error) return <p>해설을 불러오지 못했어요.</p>;
-  if (!data) return null;
-  return <QuizExplanationView questions={data.questions} grading={data.grading} weakAreas={data.weakAreas} />;
+  if (loading || error) return <LoadState loading={loading} error={error} what="해설" onRetry={reload} />;
+  return (
+    <QuizExplanationView
+      questions={data.questions}
+      grading={data.grading}
+      weakAreas={data.weakAreas}
+      versionId={data.versionId}
+    />
+  );
 }
 
-function QuizExplanationView({ questions, grading, weakAreas }) {
+function QuizExplanationView({ questions, grading, weakAreas, versionId }) {
   const navigate = useNavigate();
   const { state } = useLocation();
   const { projectId, quizSetId, attemptId } = useParams();
   const isCorrect = (q) => grading[q.id].correct;
   // 문서 화면에서 돌아온 경우 보고 있던 문항을 복원한다. (state.questionId)
   const restoredIndex = questions.findIndex((q) => q.id === state?.questionId);
-  const [currentIndex, setCurrentIndex] = useState(restoredIndex >= 0 ? restoredIndex : 2);
+  const [currentIndex, setCurrentIndex] = useState(restoredIndex >= 0 ? restoredIndex : 0);
   const current = questions[currentIndex];
   const currentGrading = grading[current.id];
 
@@ -78,15 +85,16 @@ function QuizExplanationView({ questions, grading, weakAreas }) {
             </ul>
           </section>
 
-          {/* TODO: 인수인계서 열람 화면이 만들어지면 topicId에 해당하는 섹션 위치로 이동 */}
+          {/* 문항의 근거 섹션으로 이동한다. 문서 화면은 state.topicId를 섹션 id로 찾아 스크롤한다.
+              섹션 id는 퀴즈를 만든 버전의 것이라, 그 버전(versionId)의 문서를 연다. */}
           <Button
             text="해당 섹션 다시 읽기"
             variant="primary"
             className={styles.readButton}
             onClick={() =>
-              navigate(`/handovers/${projectId}/documents`, {
+              navigate(`/handovers/${projectId}/documents${versionId ? `?versionId=${versionId}` : ''}`, {
                 state: {
-                  topicId: current.topicId,
+                  topicId: current.sectionId != null ? String(current.sectionId) : null,
                   returnTo: {
                     path: `/handovers/${projectId}/quizzes/${quizSetId}/attempts/${attemptId}/explanations`,
                     state: { questionId: current.id },
@@ -100,13 +108,19 @@ function QuizExplanationView({ questions, grading, weakAreas }) {
         <section className={styles.main}>
           <QuizQuestionCard
             number={currentIndex + 1}
-            typeLabel={`${TYPE_LABEL[current.type]} · ${current.category}`}
+            typeLabel={questionTypeLabel(current)}
             text={current.text}
           >
             {current.options && (
               <div className={styles.options} role="radiogroup">
                 {current.options.map((option, index) => (
-                  <QuizOption key={option} text={option} variant={getOptionVariant(index)} disabled />
+                  <QuizOption
+                    key={index}
+                    text={option}
+                    variant={getOptionVariant(index)}
+                    checked={index === currentGrading.myIndex}
+                    disabled
+                  />
                 ))}
               </div>
             )}

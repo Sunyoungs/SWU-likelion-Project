@@ -8,7 +8,7 @@ import FlagImg from '../assets/images/card_flag.svg';
 import WarningImg from '../assets/images/card_warning.svg';
 import CheckImg from '../assets/images/card_status.svg';
 import { fetchHandoverDetail, fetchHandoverStatus } from '../api/handoverApi';
-import { HANDOVER_STATUS } from '../utils/handoverFormat';
+import { HANDOVER_STATUS, ROLE } from '../utils/handoverFormat';
 import styles from './HandoverStatus.module.css';
 
 const TARGET_PATH = {
@@ -66,10 +66,8 @@ function HandoverStatus() {
       setLoading(true);
       setError('');
       try {
-        const [detail, statusData] = await Promise.all([
-          fetchHandoverDetail(projectId),
-          fetchHandoverStatus(projectId),
-        ]);
+        const detail = await fetchHandoverDetail(projectId);
+        const statusData = await fetchHandoverStatus(projectId, detail);
         if (cancelled) return;
         setProject(detail);
         setStatus(statusData);
@@ -86,21 +84,33 @@ function HandoverStatus() {
   }, [projectId]);
 
   const timeline = useMemo(() => buildTimeline(status?.milestones ?? []), [status]);
+  // Today가 몇 번째 칸인지 (비행기·파란 선이 시작점에서 Today까지 이동하는 거리)
+  const todayIndex = timeline.findIndex((step) => step.state === 'today');
 
   if (loading) return <p className={styles.message}>인수인계 현황을 불러오는 중...</p>;
   if (error || !project || !status) return <p className={styles.message}>{error}</p>;
+  if (project.myRole !== ROLE.PREDECESSOR) {
+    return (
+      <div className={styles.message}>
+        <p>인수인계 현황은 전임자만 확인할 수 있어요.</p>
+        <Button text="인수인계 목록으로" variant="white" onClick={() => navigate('/handovers')} />
+      </div>
+    );
+  }
 
   const base = `/handovers/${projectId}`;
   const { score, targetScore, missingItems, currentStage } = status;
-  const gap = Math.max(0, targetScore - score);
-  const met = gap === 0;
+  // score가 null이면 서버가 아직 완성도를 산정하지 못한 상태(evaluated: false)
+  const pending = score == null;
+  const gap = pending ? targetScore : Math.max(0, targetScore - score);
+  const met = !pending && gap === 0;
   const ddayText = getDdayText(project.deadline, project.status);
 
   return (
     <div className={styles.page}>
       <h1 className={styles.title}>인수인계 현황</h1>
       <p className={styles.subtitle}>
-        {project.title} · 전임자 {project.predecessor.name} → 후임자 {project.successor.name}
+        {project.title} · 전임자 {project.predecessor.name} → 후임자 {(project.successors ?? [project.successor]).map((s) => s.name).join(', ')}
       </p>
 
       <div className={styles.cards}>
@@ -114,15 +124,23 @@ function HandoverStatus() {
             {ddayText}
           </p>
 
-          <ol className={styles.timeline} aria-label="인수인계 일정">
-            {timeline.map((step) => (
+          {/* 처음 열 때: 파란 선이 시작점에서 Today까지 차오르고, 비행기가 포물선으로 따라와 Today에 닿는다 */}
+          <ol
+            className={`${styles.timeline} ${todayIndex > 0 ? styles.flying : ''}`}
+            style={{ '--today-index': Math.max(todayIndex, 1) }}
+            aria-label="인수인계 일정"
+          >
+            {timeline.map((step, index) => (
               <li
                 key={step.key}
                 className={`${styles.step} ${styles[step.state]}`}
+                style={{ '--i': index }}
                 aria-current={step.state === 'today' ? 'date' : undefined}
               >
                 {step.state === 'today' && (
-                  <img src={PlaneImg} alt="" width={28} height={28} className={styles.plane} />
+                  <span className={styles.planeTrack}>
+                    <img src={PlaneImg} alt="" width={28} height={28} className={styles.plane} />
+                  </span>
                 )}
                 <span className={styles.dot} />
                 <span className={styles.stepLabel}>
@@ -141,7 +159,7 @@ function HandoverStatus() {
             완성도 점수
           </h2>
           <p className={styles.scoreRow}>
-            <strong className={styles.bigNumber}>{score}점</strong>
+            <strong className={styles.bigNumber}>{pending ? '산정 대기' : `${score}점`}</strong>
             <span className={styles.target}>/ 목표 {targetScore}점</span>
           </p>
 
@@ -152,23 +170,25 @@ function HandoverStatus() {
               aria-valuenow={clamp(score)}
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-label={`완성도 ${score}점, 목표 ${targetScore}점`}
+              aria-label={pending ? `완성도 산정 대기, 목표 ${targetScore}점` : `완성도 ${score}점, 목표 ${targetScore}점`}
             >
               <div className={styles.fill} style={{ width: `${clamp(score)}%` }} />
             </div>
             <span className={styles.flag} style={{ left: `${clamp(targetScore)}%` }}>
               <img src={FlagImg} alt="" width={20} height={20} />
             </span>
-            {!met && (
+            {!met && !pending && (
               <span className={styles.need} style={{ left: `${clamp(targetScore)}%` }}>
                 <strong>+{gap}점</strong> 필요
               </span>
             )}
           </div>
           <p className={styles.scoreHint}>
-            {met
-              ? '목표 점수를 달성했어요! 인수인계를 마무리할 수 있어요.'
-              : `${targetScore}점 달성 시 최종 인수인계 마무리 가능!`}
+            {pending
+              ? '문서·인터뷰 데이터가 모이면 완성도가 자동으로 산정돼요.'
+              : met
+                ? '목표 점수를 달성했어요! 인수인계를 마무리할 수 있어요.'
+                : `${targetScore}점 달성 시 최종 인수인계 마무리 가능!`}
           </p>
         </section>
       </div>
@@ -187,7 +207,9 @@ function HandoverStatus() {
                 <button
                   type="button"
                   className={styles.missingItem}
-                  onClick={() => navigate(`${base}/${TARGET_PATH[item.target] ?? 'documents'}`)}
+                  // target이 없는 항목(집계 대기·목표 미달·후임자 초대)은 이동할 화면이 없다
+                  disabled={!TARGET_PATH[item.target]}
+                  onClick={() => navigate(`${base}/${TARGET_PATH[item.target]}`)}
                 >
                   <img src={WarningImg} alt="" width={20} height={20} className={styles.missingIcon} />
                   <span className={styles.missingBody}>

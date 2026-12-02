@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import styles from './HandoverCreate.module.css';
-import extra from './HandoverCreate.module.css';
+import { ApiError, createHandoverApi } from '../api/handoverCreateApi';
+import { saveInviteCode } from '../utils/inviteCodeStore';
+import { copyText } from '../utils/copyText';
+import { formatInviteExpiry, inviteSendErrorMessage } from '../utils/inviteFlow';
 
-/* ---------- 상수 ---------- */
+const extra = styles;
+
 const CYCLE_OPTIONS = ['매일', '매주', '매월', '학기 단위', '연 1회', '비정기'];
 const IMPORTANCE_OPTIONS = ['상', '중', '하'];
 const ORG_OPTIONS = ['기획팀', '홍보팀', '총무팀', '디자인팀', '대외협력팀'];
@@ -13,17 +17,16 @@ const KEYWORDS = [
 ];
 const TOC = ['업무 개요', '파일 첨부', 'AI 답변 입력', '마감 설정'];
 
-const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
+const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const ALLOWED_EXT = ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'xlsx'];
-const MAX_FOLLOW_UP = 2; // 같은 주제의 추가 질문 최대 횟수
+const MAX_FOLLOW_UP = 2;
 
-// ⚠️ 시안 문구는 완성도 70% / 퀴즈 80%, 기능명세서는 완성도 80% / 퀴즈 70% 로 서로 달라요.
-// 확정되면 이 두 값만 바꾸면 돼요.
-const MIN_COMPLETION = 70;
-const MIN_QUIZ_CUTOFF = 80;
-const YEAR_COUNT = 5; // 올해부터 5년 (시안: 2026 ~ 2030)
+// 서버 허용 범위 (PATCH /completion/criteria): 최소 완성도 80~100, 퀴즈 커트라인 70~100
+const MIN_COMPLETION = 80;
+const MIN_QUIZ_CUTOFF = 70;
+const YEAR_COUNT = 5;
+const MAX_DEADLINE_DAYS = 31;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
 const LINK_FIELDS = [
   { key: 'notion', label: '노션' },
   { key: 'drive', label: '구글 드라이브' },
@@ -38,11 +41,15 @@ const CHECKLIST = [
 ];
 
 const API_ERROR_MESSAGE = {
-  400: '입력값을 다시 확인해 주세요. 마감일과 전임자 선택이 올바른지 확인이 필요해요.',
+  400: '입력값을 다시 확인해 주세요. 마감일이 올바른지 확인이 필요해요.',
   401: '로그인이 만료되었어요. 다시 로그인해 주세요.',
-  403: '이 조직의 관리자만 인수인계서를 만들 수 있어요.',
+  403: '이 조직의 구성원만 인수인계서를 만들 수 있어요.',
   404: '조직 정보를 찾을 수 없어요.',
+  409: '현재 상태와 충돌해서 처리하지 못했어요. 새로고침 후 다시 시도해 주세요.',
+  413: '파일은 최대 10MB까지 올릴 수 있어요.',
 };
+const DEFAULT_ERROR = '요청을 처리하지 못했어요. 잠시 후 다시 시도해 주세요.';
+const NETWORK_ERROR = '네트워크 연결을 확인한 뒤 다시 시도해 주세요.';
 
 const INITIAL_CLOSING = {
   year: '',
@@ -51,12 +58,10 @@ const INITIAL_CLOSING = {
   successors: [{ email: '', name: '' }],
   completion: MIN_COMPLETION,
   quizCutoff: MIN_QUIZ_CUTOFF,
-  inviteCode: '',
 };
 
-/* ---------- 날짜 유틸 (Asia/Seoul 기준) ---------- */
 const seoulToday = () =>
-  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date()); // YYYY-MM-DD
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
 
 const addDays = (ymd, days) => {
   const [y, m, d] = ymd.split('-').map(Number);
@@ -71,29 +76,33 @@ const diffDays = (fromYmd, toYmd) => {
   const [ty, tm, td] = toYmd.split('-').map(Number);
   return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86400000);
 };
-/** YYYY-MM-DD, 하나라도 비어 있으면 '' */
 const toDeadline = ({ year, month, day }) => (year && month && day ? `${year}-${month}-${day}` : '');
 
 const fileExt = (name) => name.split('.').pop().toLowerCase();
 const fileSizeLabel = (b) => (b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)}MB` : `${Math.ceil(b / 1024)}KB`);
 
-/* ---------- AI 질문 요청 (TODO: 실제 API로 교체) ---------- */
-// 업로드한 파일/입력 내용을 바탕으로 AI가 질문을 만들어 주는 부분.
-// 반환 형식: [{ id, text, followUpOf?: id, followUpIndex?: number }]
-async function requestAiQuestions(/* { files, links, overview } */) {
-  // TODO: POST /api/... 연동
-  return Array.from({ length: 8 }, (_, i) => ({ id: `q${i + 1}`, text: `질문 ${i + 1}` }));
-}
-// 답변 기반 추가 질문 요청. 없으면 null
-async function requestFollowUp(/* question, answer */) {
-  // TODO: 연동
-  return null;
-}
+const hasText = (arr) => arr.some((v) => v.trim());
+const clean = (arr) => arr.map((v) => v.trim()).filter(Boolean);
+const joinAnswer = (arr) => clean(arr ?? []).join('\n');
+const idOf = (data) => data?.projectId ?? data?.id ?? null;
+const taskIdOf = (data) => data?.taskId ?? data?.id ?? null;
 
-/* ---------- 작은 재사용 컴포넌트 ---------- */
+/* 에러 → 화면 메시지
+   - 서버 응답(ApiError): 400이면 서버가 준 필드 검증 메시지(errors[0].message)를 우선 사용
+   - 서버 코드가 있으면 상태별 안내문, 우리가 직접 던진 에러(code 없음)는 그 메시지를 그대로 사용
+   - 응답 없는 네트워크 오류만 "네트워크 확인" 안내, 그 외 코드 오류는 일반 안내 */
+const errorMessage = (err) => {
+  if (err instanceof ApiError) {
+    const fieldMsg = err.errors?.[0]?.message;
+    if (err.status === 400 && fieldMsg) return fieldMsg;
+    if (err.code) return API_ERROR_MESSAGE[err.status] ?? err.message ?? DEFAULT_ERROR;
+    return err.message || API_ERROR_MESSAGE[err.status] || DEFAULT_ERROR;
+  }
+  if (err?.isAxiosError || err?.request) return NETWORK_ERROR;
+  return DEFAULT_ERROR;
+};
 
-/** 값이 여러 개 늘어날 수 있는 입력 목록 (추가 버튼 포함) */
-function MultiInput({ values, onChange, placeholder, small = false, multiline = false, hideAdd = false }) {
+export function MultiInput({ values, onChange, placeholder, small = false, multiline = false, hideAdd = false }) {
   const setAt = (i, v) => onChange(values.map((x, idx) => (idx === i ? v : x)));
   const add = () => onChange([...values, '']);
   const remove = (i) => onChange(values.filter((_, idx) => idx !== i));
@@ -147,7 +156,6 @@ function Select({ value, onChange, options, className = '' }) {
   );
 }
 
-/** 테두리 박스 안에 필드 묶음을 가지는 반복 그룹 */
 function GroupList({ items, onChange, fields, makeEmpty }) {
   const setField = (idx, key, value) =>
     onChange(items.map((it, i) => (i === idx ? { ...it, [key]: value } : it)));
@@ -218,7 +226,7 @@ function SectionHead({ number, title, desc, meta }) {
   );
 }
 
-function AiError({ onRetry }) {
+function AiError({ onRetry, message = 'AI 분석에 실패했어요. 작성한 답변은 그대로 남아 있어요.' }) {
   return (
     <div className={extra.aiError} role="alert">
       <span className={extra.aiErrorMsg}>
@@ -227,14 +235,14 @@ function AiError({ onRetry }) {
           <path d="M12 10v5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
           <circle cx="12" cy="18" r="1.2" fill="currentColor" />
         </svg>
-        AI 분석에 실패했어요. 작성한 답변은 그대로 저장되어 있어요.
+        {message}
       </span>
       <button type="button" className={extra.retryBtn} onClick={onRetry}>다시 시도</button>
     </div>
   );
 }
 
-function Footer({ onPrev, onNext, nextLabel = '다음', nextEnabled = true, warning, loading }) {
+function Footer({ onPrev, onNext, nextLabel = '다음', nextEnabled = true, warning, loading, loadingLabel = '생성 중...' }) {
   return (
     <div className={styles.footer}>
       {warning && <p className={extra.warning} role="alert">{warning}</p>}
@@ -249,14 +257,13 @@ function Footer({ onPrev, onNext, nextLabel = '다음', nextEnabled = true, warn
           disabled={loading}
           aria-disabled={!nextEnabled}
         >
-          {loading ? '생성 중...' : nextLabel}
+          {loading ? loadingLabel : nextLabel}
         </button>
       </div>
     </div>
   );
 }
 
-/* ---------- 4단계 전용: 날짜 드롭다운 / 슬라이더 ---------- */
 function DateSelect({ value, onChange, options, placeholder, label, listMax }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
@@ -308,27 +315,28 @@ function DateSelect({ value, onChange, options, placeholder, label, listMax }) {
   );
 }
 
+// 게이지는 디자인대로 0~100 전체를 보여 주고, 최소값(min) 아래로는 내려가지 않게 막아요.
+// (서버 허용 범위를 벗어난 값은 PATCH /completion/criteria 에서 400이 나요)
 function GaugeSlider({ value, min, onChange, label }) {
-  const pct = ((value - min) / (100 - min)) * 100;
   return (
     <div className={styles.dlSliderRow}>
       <input
         type="range"
         className={styles.dlRange}
-        min={min}
+        min={0}
         max={100}
         step={5}
         value={value}
         aria-label={label}
-        style={{ '--pct': `${pct}%` }}
-        onChange={(e) => onChange(Number(e.target.value))}
+        aria-valuemin={min}
+        style={{ '--pct': `${value}%` }}
+        onChange={(e) => onChange(Math.max(min, Number(e.target.value)))}
       />
       <span className={styles.dlPctBadge}>{value}%</span>
     </div>
   );
 }
 
-/* ---------- 필드 정의 ---------- */
 const POSITION_FIELDS = [
   { key: 'position', label: '소속/직책', placeholder: '담당했던 소속/직책을 입력해 주세요.' },
   { key: 'role', label: '핵심 역할', placeholder: '담당했던 핵심 역할을 입력해 주세요.' },
@@ -344,22 +352,20 @@ const CONTACT_FIELDS = [
   { key: 'role', label: '해당 담당자 역할', placeholder: '해당 담당자분의 역할을 적어 주세요.' },
 ];
 
-const hasText = (arr) => arr.some((v) => v.trim());
+/* 그룹 항목({ key: [''] | 문자열 })을 서버로 보내기 좋은 형태로 정리 */
+const cleanGroups = (items) =>
+  items
+    .map((it) =>
+      Object.fromEntries(Object.entries(it).map(([k, v]) => [k, Array.isArray(v) ? clean(v) : v]))
+    )
+    .filter((it) => Object.values(it).some((v) => (Array.isArray(v) ? v.length : v)));
 
-/* ---------- 페이지 ---------- */
-/**
- * props
- * - organizationId : 현재 조직 ID (필수)
- * - accessToken    : Bearer 토큰 (필수)
- * - currentMemberId : 로그인한 구성원 ID (전임자로 자동 지정)
- * - requestInviteCode : async () => string  (초대 코드 생성 API)
- * - onCreated(project) : 생성 성공(201) 후 호출. data = Project
- */
-export default function HandoverCreate({ organizationId, accessToken, currentMemberId, requestInviteCode, onCreated }) {
-  const [step, setStep] = useState(0); // 0~3
+export default function HandoverCreate({ accessToken, createdProject, onCreated }) {
+  const api = useMemo(() => createHandoverApi(accessToken), [accessToken]);
+
+  const [step, setStep] = useState(0);
   const [showWarning, setShowWarning] = useState(false);
 
-  /* 1. 업무 개요 */
   const [taskNames, setTaskNames] = useState(['']);
   const [cycle, setCycle] = useState('');
   const [importance, setImportance] = useState('');
@@ -374,11 +380,9 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
   const [semester, setSemester] = useState(['']);
   const [contacts, setContacts] = useState([{ name: [''], type: '', role: [''] }]);
 
-  /* 업로드된 이전 인수인계서 (1단계 상단) */
   const prevDocRef = useRef(null);
-  const [prevDoc, setPrevDoc] = useState(null);
+  const [prevDoc, setPrevDoc] = useState(null); // TODO: 전임자 인수인계서 업로드 endpoint가 명세서에 없어 아직 서버로 보내지 않아요.
 
-  /* 2. 파일 첨부 */
   const attachRef = useRef(null);
   const [files, setFiles] = useState([]);
   const [fileError, setFileError] = useState('');
@@ -386,42 +390,83 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
   const [links, setLinks] = useState({ notion: [''], drive: [''], figma: [''], etc: [''] });
   const [checks, setChecks] = useState(CHECKLIST.map(() => false));
 
-  /* 3. AI 답변 */
-  const [questions, setQuestions] = useState([]); // [{ id, text, followUpIndex? }]
-  const [answers, setAnswers] = useState({}); // { [id]: string[] }
-  const [aiError, setAiError] = useState({}); // { [id]: true }
+  const [questions, setQuestions] = useState([]);
+  const [answers, setAnswers] = useState({});
+  const [aiError, setAiError] = useState({}); // { _load: msg, [qId]: 'ai' | 'save' }
   const [aiLoading, setAiLoading] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [confirmError, setConfirmError] = useState('');
 
-  /* 4. 마감 설정 */
   const today = seoulToday();
-  const maxDeadline = addDays(today, 31);
+  const maxDeadline = addDays(today, MAX_DEADLINE_DAYS);
   const [closing, setClosing] = useState(INITIAL_CLOSING);
   const [codeLoading, setCodeLoading] = useState(false);
+  // 후임자별 초대 { email: { code, emailSent, expiresAt } } (코드는 후임자마다 따로 발급돼요)
+  const [inviteCodes, setInviteCodes] = useState({});
+  const [resending, setResending] = useState(''); // 메일 다시 보내는 중인 이메일
+  const [copiedEmail, setCopiedEmail] = useState(''); // 방금 복사한 후임자 → 3초간 '복사 완료'
+  const copyTimer = useRef(null);
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
   const [codeError, setCodeError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
-
   const deadline = toDeadline(closing);
   const setClose = (patch) => setClosing((c) => ({ ...c, ...patch }));
+
+  const serverRef = useRef({
+    project: createdProject ?? null,
+    projectId: idOf(createdProject),
+    deadline: createdProject?.deadline ?? '',
+    tasks: [], 
+    // 업로드 완료한 파일 (File → 서버 첨부 id). 초안 저장 때 참고 자료 섹션에 연결해야
+    // 후임자에게 보여서 id를 기억해요. 초안 화면에서도 이 Map으로 다시 올리지 않게 해요.
+    uploaded: new Map(),
+    sessions: [],
+    confirmed: new Set(),
+    criteriaSent: '',
+    invitedEmails: new Set(), 
+  });
+  const savedRef = useRef({}); 
+  const revisionRef = useRef({}); 
+  const analyzedRef = useRef({}); 
 
   const toggleKeyword = (k) =>
     setKeywords((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
 
-  /* ---------- 검증 ---------- */
+  const deadlineReady = !!deadline && deadline >= today && deadline <= maxDeadline;
   const step1Valid = useMemo(
-    () => hasText(taskNames) && !!cycle && !!importance && !!org && !!role,
-    [taskNames, cycle, importance, org, role]
+    () => hasText(taskNames) && !!cycle && !!importance && !!org && !!role && deadlineReady,
+    [taskNames, cycle, importance, org, role, deadlineReady]
   );
   const step2Valid = checks.every(Boolean);
   const answeredCount = questions.filter((q) => hasText(answers[q.id] ?? [''])).length;
-  const baseQuestions = questions.filter((q) => !q.followUpOf);
+  const baseQuestions = questions.filter((q) => !(q.followUpOf ?? q.parentQuestionId));
   const answeredBase = baseQuestions.filter((q) => hasText(answers[q.id] ?? [''])).length;
   const step3Valid = questions.length > 0 && answeredCount === questions.length;
   const deadlineOutOfRange = !!deadline && (deadline < today || deadline > maxDeadline);
   const emailsValid = closing.successors.every((r) => !r.email.trim() || EMAIL_RE.test(r.email.trim()));
-  const step4Valid = !!deadline && !deadlineOutOfRange && emailsValid;
-
-  /* 4단계 파생 값 */
+  const successorsValid = closing.successors.every((r) => {
+    const email = r.email.trim();
+    const name = r.name.trim();
+    if (!email && !name) return true;
+    return EMAIL_RE.test(email) && !!name;
+  });
+  // 마지막 단계: 후임자(이메일+이름) 1명 이상 + 입력한 후임자 모두 초대 코드 발급까지 해야 생성 가능
+  // 초대 코드 줄: 이메일·이름을 다 입력한 후임자 (같은 이메일은 한 줄)
+  const inviteRows = closing.successors
+    .map((r) => ({ email: r.email.trim(), name: r.name.trim() }))
+    .filter((r) => r.email && r.name)
+    .filter((r, i, list) => list.findIndex((x) => x.email === r.email) === i);
+  const filledEmails = inviteRows.map((r) => r.email);
+  const hasSuccessor = filledEmails.length > 0;
+  const allInvited = hasSuccessor && filledEmails.every((email) => Boolean(inviteCodes[email]?.code));
+  const step4Valid = deadlineReady && emailsValid && successorsValid && allInvited;
+  let inviteGuide = '';
+  if (emailsValid && successorsValid) {
+    if (!hasSuccessor) inviteGuide = '후임자의 이메일과 이름을 입력해 주세요.';
+    else if (!allInvited) inviteGuide = "'초대 코드 생성'을 눌러 초대 코드를 만들어야 생성할 수 있어요.";
+  }
+  const deadlineLocked = Boolean(serverRef.current.projectId);
   const thisYear = Number(today.slice(0, 4));
   const yearOptions = Array.from({ length: YEAR_COUNT }, (_, i) => String(thisYear + i));
   const monthOptions = Array.from({ length: 12 }, (_, i) => pad(i + 1));
@@ -440,21 +485,11 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
   const setSuccessor = (i, patch) =>
     setClose({ successors: closing.successors.map((r, idx) => (idx === i ? { ...r, ...patch } : r)) });
 
-  const generateCode = async () => {
-    if (codeLoading) return;
-    setCodeLoading(true);
-    setCodeError('');
-    try {
-      const code = await requestInviteCode?.();
-      setClose({ inviteCode: code ?? '' });
-    } catch {
-      setCodeError('초대 코드를 만들지 못했어요. 잠시 후 다시 시도해 주세요.');
-    } finally {
-      setCodeLoading(false);
-    }
-  };
+  const filledSuccessors = () =>
+    closing.successors
+      .map((r) => ({ email: r.email.trim(), name: r.name.trim() }))
+      .filter((r) => r.email && r.name);
 
-  /* ---------- 파일 처리 ---------- */
   const addFiles = (list) => {
     const next = [];
     let err = '';
@@ -467,7 +502,92 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
     if (next.length) setFiles((prev) => [...prev, ...next]);
   };
 
-  /* ---------- 단계 이동 ---------- */
+  const ensureProject = async () => {
+    const s = serverRef.current;
+    if (s.projectId) return;
+    if (!deadline || deadlineOutOfRange) {
+      throw new ApiError(400, `마감일을 오늘부터 31일 후(${maxDeadline})까지로 선택해 주세요.`);
+    }
+    // 조직 ID: 내 조직 목록(GET /users/me/organizations)의 첫 조직
+    // (응답에 조직 이름이 없어 조직을 고르는 화면은 두지 않아요)
+    const orgs = await api.getMyOrganizations();
+    const orgId = orgs[0]?.organizationId;
+    if (!orgId) {
+      throw new ApiError(400, '소속 조직 정보를 확인할 수 없어요. 관리자에게 문의해 주세요.');
+    }
+    const title = clean(taskNames).join(', ');
+    // 요청자는 서버가 자동으로 전임자로 등록해요. (predecessorMemberIds는 추가 전임자가 있을 때만)
+    const project = await api.createProject({
+      organizationId: orgId,
+      title,
+      roleName: role,
+      affiliationName: org,
+      deadline,
+    });
+    s.project = project;
+    s.projectId = idOf(project);
+    s.deadline = project?.deadline ?? deadline;
+  };
+
+  const buildTaskBody = (name) => ({
+    title: name,
+    overview: [
+      cycle && `업무 주기: ${cycle}`,
+      importance && `중요도: ${importance}`,
+      org && `소속: ${org}`,
+      role && `직책: ${role}`,
+      clean(coreRoles).length > 0 && `핵심 역할: ${clean(coreRoles).join(', ')}`,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+    details: JSON.stringify({
+      cycle,
+      importance,
+      organization: org,
+      role,
+      keywords,
+      coreRoles: clean(coreRoles),
+      positions: cleanGroups(positions),
+      events: cleanGroups(events),
+      repeatTasks: { weekly: clean(weekly), monthly: clean(monthly), semester: clean(semester) },
+      contacts: cleanGroups(contacts),
+      links: Object.fromEntries(Object.entries(links).map(([k, v]) => [k, clean(v)])),
+    }),
+  });
+
+  const needsSync = () => {
+    const s = serverRef.current;
+    return (
+      questions.length === 0 ||
+      clean(taskNames).length > s.tasks.length ||
+      files.some((f) => !s.uploaded.has(f)) ||
+      s.sessions.length < s.tasks.length
+    );
+  };
+
+  const prepareInterviews = async () => {
+    const s = serverRef.current;
+    await ensureProject();
+
+    const names = clean(taskNames);
+    for (let i = s.tasks.length; i < names.length; i += 1) {
+      const task = await api.createTask(s.projectId, buildTaskBody(names[i]));
+      s.tasks.push({ taskId: taskIdOf(task), name: names[i] });
+    }
+
+    const firstTaskId = s.tasks[0]?.taskId;
+    for (const f of files) {
+      if (s.uploaded.has(f)) continue;
+      const uploaded = await api.uploadAttachment(s.projectId, firstTaskId, f);
+      s.uploaded.set(f, uploaded?.id ?? null);
+    }
+
+    for (let i = s.sessions.length; i < s.tasks.length; i += 1) {
+      s.sessions.push(await api.startInterview(s.projectId, s.tasks[i].taskId));
+    }
+    return s.sessions.flatMap((x) => x.questions);
+  };
+
   const goStep1Next = () => {
     if (!step1Valid) return setShowWarning(true);
     setShowWarning(false);
@@ -477,87 +597,221 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
   const goStep2Next = async () => {
     if (!step2Valid) return;
     setStep(2);
-    if (questions.length === 0) {
-      setAiLoading(true);
-      try {
-        const qs = await requestAiQuestions({ files, links, taskNames });
-        setQuestions(qs);
-        setAnswers(Object.fromEntries(qs.map((q) => [q.id, ['']])));
-      } catch {
-        setAiError({ _load: true });
-      } finally {
-        setAiLoading(false);
-      }
-    }
-  };
+    if (!needsSync()) return;
 
-  /** 답변 입력 후 AI 추가 질문 요청 / 실패 시 다시 시도 */
-  const analyzeAnswer = async (q) => {
-    const followCount = questions.filter((x) => x.followUpOf === q.id).length;
-    if (followCount >= MAX_FOLLOW_UP || !hasText(answers[q.id] ?? [''])) return;
+    setAiLoading(true);
+    setAiError({});
     try {
-      const follow = await requestFollowUp(q, answers[q.id]);
-      setAiError((e) => ({ ...e, [q.id]: false }));
-      if (follow) {
-        const nq = { ...follow, followUpOf: q.id, followUpIndex: followCount + 1 };
-        setQuestions((prev) => {
-          const i = prev.findIndex((x) => x.id === q.id);
-          // 같은 주제의 마지막 추가 질문 바로 뒤에 삽입
-          let end = i;
-          while (prev[end + 1]?.followUpOf === q.id) end += 1;
-          return [...prev.slice(0, end + 1), nq, ...prev.slice(end + 1)];
+      const all = await prepareInterviews();
+
+      setQuestions((prev) => {
+        const known = new Set(prev.map((q) => q.id));
+        return [...prev, ...all.filter((q) => !known.has(q.id))];
+      });
+      setAnswers((prev) => {
+        const next = { ...prev };
+        all.forEach((q) => {
+          if (!(q.id in next)) next[q.id] = [q.savedAnswer || ''];
         });
-        setAnswers((a) => ({ ...a, [nq.id]: [''] }));
-      }
-    } catch {
-      setAiError((e) => ({ ...e, [q.id]: true }));
+        return next;
+      });
+      all.forEach((q) => {
+        if (q.savedAnswer && !(q.id in savedRef.current)) savedRef.current[q.id] = q.savedAnswer;
+        if (q.revisionNo != null && !(q.id in revisionRef.current)) revisionRef.current[q.id] = q.revisionNo;
+      });
+    } catch (err) {
+      setAiError({ _load: errorMessage(err) });
+    } finally {
+      setAiLoading(false);
     }
   };
 
-  /* ---------- 최종 제출: POST /api/handovers ---------- */
-  const handleSubmit = async () => {
-    if (!step4Valid || submitting) return;
-    if (!currentMemberId) {
-      setSubmitError('전임자 정보를 확인할 수 없어요. 다시 로그인해 주세요.');
+  const saveAnswer = async (q) => {
+    const content = joinAnswer(answers[q.id]);
+    if (!content || savedRef.current[q.id] === content) return;
+    // 첫 저장은 expectedRevisionNo 0 (백엔드 권장), 이후에는 마지막으로 받은 revisionNo
+    const saved = await api.saveAnswer(serverRef.current.projectId, q, content, revisionRef.current[q.id] ?? 0);
+    savedRef.current[q.id] = content;
+    if (saved?.revisionNo != null) revisionRef.current[q.id] = saved.revisionNo;
+  };
+
+  const analyzeAnswer = async (q) => {
+    const content = joinAnswer(answers[q.id]);
+    if (!content) return;
+
+    try {
+      await saveAnswer(q);
+    } catch {
+      setAiError((e) => ({ ...e, [q.id]: 'save' }));
       return;
     }
+
+    const followCount = questions.filter((x) => (x.followUpOf ?? x.parentQuestionId) === q.id).length;
+    const skip = !!(q.followUpOf ?? q.parentQuestionId) || followCount >= MAX_FOLLOW_UP || analyzedRef.current[q.id] === content;
+    if (skip) {
+      setAiError((e) => ({ ...e, [q.id]: false }));
+      return;
+    }
+
+    try {
+      const children = await api.requestFollowUps(serverRef.current.projectId, q);
+      analyzedRef.current[q.id] = content;
+      setAiError((e) => ({ ...e, [q.id]: false }));
+
+      const known = new Set(questions.map((x) => x.id));
+      const fresh = children.find((c) => !known.has(c.id));
+      if (!fresh) return;
+
+      const nq = { ...fresh, followUpOf: q.id };
+      setQuestions((prev) => {
+        const i = prev.findIndex((x) => x.id === q.id);
+        let end = i;
+        while (prev[end + 1]?.followUpOf === q.id) end += 1;
+        return [...prev.slice(0, end + 1), nq, ...prev.slice(end + 1)];
+      });
+      setAnswers((a) => ({ ...a, [nq.id]: [''] }));
+    } catch {
+      setAiError((e) => ({ ...e, [q.id]: 'ai' }));
+    }
+  };
+
+  const goStep3Next = async () => {
+    if (!step3Valid || confirming) return;
+    const s = serverRef.current;
+    setConfirming(true);
+    setConfirmError('');
+    try {
+      for (const q of questions) await saveAnswer(q);
+      for (const { sessionId } of s.sessions) {
+        if (s.confirmed.has(sessionId)) continue;
+        await api.confirmInterview(s.projectId, sessionId);
+        s.confirmed.add(sessionId);
+      }
+      setStep(3);
+    } catch (err) {
+      setConfirmError(errorMessage(err));
+    } finally {
+      setConfirming(false);
+    }
+  };
+
+  const registerSuccessors = async () => {
+    const s = serverRef.current;
+    const pending = filledSuccessors().filter((r) => !s.invitedEmails.has(r.email));
+    if (pending.length === 0) return;
+
+    await api.createInvitations(
+      s.projectId,
+      pending,
+      onInvited,
+      role
+    );
+  };
+
+  // 초대 한 건 발급·재전송 결과 저장 (목록의 '후임자 초대하기' 모달에서도 다시 보여 줘요)
+  const onInvited = (email, code, info) => {
+    const s = serverRef.current;
+    s.invitedEmails.add(email);
+    setInviteCodes((m) => ({ ...m, [email]: { code, emailSent: info?.emailSent !== false, expiresAt: info?.expiresAt ?? null } }));
+    saveInviteCode(s.projectId, email, code, info?.expiresAt);
+  };
+
+  // 메일 발송 실패(emailSent: false) → 같은 API로 다시 보내요. 유효한 코드가 있으면 서버가 같은 코드로 다시 보내요.
+  const resendInvite = async (row) => {
+    const s = serverRef.current;
+    if (resending || !s.projectId) return;
+    setResending(row.email);
+    setCodeError('');
+    try {
+      await api.createInvitations(s.projectId, [row], onInvited, role);
+    } catch (err) {
+      setCodeError(inviteSendErrorMessage(err, '메일을 다시 보내지 못했어요. 잠시 후 다시 시도해 주세요.'));
+    } finally {
+      setResending('');
+    }
+  };
+
+  const copyInviteCode = async (email) => {
+    await copyText(inviteCodes[email]?.code);
+    setCopiedEmail(email);
+    clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopiedEmail(''), 3000);
+  };
+
+  const generateCode = async () => {
+    const s = serverRef.current;
+    if (codeLoading || !s.projectId) return;
+    const list = filledSuccessors();
+    if (list.length === 0) {
+      setCodeError('후임자 이름과 이메일을 먼저 입력해 주세요.');
+      return;
+    }
+    if (list.every((r) => s.invitedEmails.has(r.email))) {
+      setCodeError(''); 
+      return;
+    }
+    setCodeLoading(true);
+    setCodeError('');
+    try {
+      await registerSuccessors();
+    } catch (err) {
+      setCodeError(inviteSendErrorMessage(err, '초대 코드를 만들지 못했어요. 잠시 후 다시 시도해 주세요.'));
+    } finally {
+      setCodeLoading(false);
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (!step4Valid || submitting) return;
+
+    const s = serverRef.current;
+    const title = clean(taskNames).join(', ');
+    const roleName = `${org} ${role}`.trim();
+    const buildSnapshot = () => ({
+      title, roleName, deadline, files, links, taskNames, cycle, importance,
+      coreRoles, weekly, monthly, semester, contacts,
+      successors: closing.successors, answeredCount,
+      tasks: s.tasks, sessions: s.sessions,
+      uploadedFiles: s.uploaded, // File → 첨부 id (HandoverFlow가 초안 저장 때 사용)
+      // 이미 발급한 코드 → 공개 단계(HandoverFlow)에서 같은 후임자에게 다시 발급하지 않아요
+      invited: s.invitedEmails.size > 0, invitedCodes: Object.fromEntries(Object.entries(inviteCodes).map(([email, v]) => [email, v.code])),
+    });
+
+    if (createdProject) {
+      const changed =
+        title !== createdProject.title ||
+        roleName !== createdProject.roleName ||
+        deadline !== createdProject.deadline;
+      if (changed) {
+        setSubmitError('이미 생성된 인수인계서라 업무명, 조직/역할, 마감일은 바꿀 수 없어요.');
+        return;
+      }
+      setSubmitError('');
+      onCreated?.(createdProject, buildSnapshot());
+      return;
+    }
+
     setSubmitting(true);
     setSubmitError('');
 
-    const body = {
-      organizationId,
-      title: taskNames.map((v) => v.trim()).filter(Boolean).join(', '),
-      roleName: `${org} ${role}`.trim(),
-      deadline, // YYYY-MM-DD
-      predecessorMemberIds: [currentMemberId], // 전임자 1명 이상 필수 (조직 활성 구성원)
-      // 후임자 이름/이메일/역할, 초대 코드, 완성도/퀴즈 커트라인은
-      // POST /api/handovers 명세에 없음 → 후속 API(#14 등)로 별도 전송
-    };
-
     try {
-      const res = await fetch('/api/handovers', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${accessToken}`,
-        },
-        body: JSON.stringify(body),
-      });
+      await ensureProject();
 
-      if (res.status === 201) {
-        const { data } = await res.json(); // Project
-        onCreated?.(data);
-        return;
+      const criteriaKey = `${closing.completion}/${closing.quizCutoff}`;
+      if (s.criteriaSent !== criteriaKey) {
+        await api.setCriteria(s.projectId, closing);
+        s.criteriaSent = criteriaKey;
       }
-      setSubmitError(API_ERROR_MESSAGE[res.status] ?? '인수인계서를 만들지 못했어요. 잠시 후 다시 시도해 주세요.');
-    } catch {
-      setSubmitError('네트워크 연결을 확인한 뒤 다시 시도해 주세요.');
+      await registerSuccessors();
+
+      onCreated?.({ ...(s.project ?? {}), id: s.projectId, projectId: s.projectId, title, roleName, deadline }, buildSnapshot());
+    } catch (err) {
+      setSubmitError(errorMessage(err));
     } finally {
       setSubmitting(false);
     }
   };
 
-  /* ---------- 렌더 ---------- */
   return (
     <div className={styles.page}>
       <header className={styles.header}>
@@ -566,7 +820,6 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
       </header>
 
       <div className={styles.body}>
-        {/* 목차 */}
         <aside className={styles.toc} aria-label="목차">
           <span className={styles.tocLabel}>목차</span>
           <ol className={styles.tocList}>
@@ -579,7 +832,6 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
         </aside>
 
         <div className={styles.main}>
-          {/* ===== 1. 업무 개요 ===== */}
           {step === 0 && (
             <>
               <section className={styles.upload}>
@@ -627,6 +879,34 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
                       <Select value={org} onChange={setOrg} options={ORG_OPTIONS} className={styles.wide} />
                       <Select value={role} onChange={setRole} options={ROLE_OPTIONS} />
                     </div>
+                  </div>
+
+                  <div className={styles.field}>
+                    <label className={styles.label}>인수인계 마감일</label>
+                    {deadlineLocked ? (
+                      <div className={styles.dlDateRow}>
+                        <span>{deadline.replaceAll('-', '.')}</span>
+                        {dLabel && <strong className={styles.dlDday}>{dLabel}</strong>}
+                      </div>
+                    ) : (
+                      <div className={styles.dlDateRow}>
+                        <DateSelect label="년" value={closing.year} onChange={changeYear} options={yearOptions} placeholder="0000" listMax={5} />
+                        <span className={styles.dlUnit}>년</span>
+                        <DateSelect label="월" value={closing.month} onChange={changeMonth} options={monthOptions} placeholder="00" />
+                        <span className={styles.dlUnit}>월</span>
+                        <DateSelect label="일" value={closing.day} onChange={(d) => setClose({ day: d })} options={dayOptions} placeholder="00" listMax={5} />
+                        <span className={styles.dlUnit}>일</span>
+                        {dLabel && <strong className={styles.dlDday}>{dLabel}</strong>}
+                      </div>
+                    )}
+                    <p className={styles.dlHint}>
+                      {deadlineLocked
+                        ? '인수인계가 만들어진 뒤에는 여기서 마감일을 바꿀 수 없어요. 연장이 필요하면 인수인계 목록의 \'기간 연장하기\'에서 연장할 수 있어요.'
+                        : '오늘 이후 최대 31일까지 설정할 수 있어요. 다음 단계로 넘어가면 바꿀 수 없으니 확인해 주세요.'}
+                    </p>
+                    {deadlineOutOfRange && (
+                      <p className={styles.dlWarning} role="alert">선택할 수 없는 날짜예요. 오늘부터 31일 후({maxDeadline})까지 선택해 주세요.</p>
+                    )}
                   </div>
 
                   <div className={styles.field}>
@@ -696,7 +976,6 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
             </>
           )}
 
-          {/* ===== 2. 파일 첨부 ===== */}
           {step === 1 && (
             <>
               <section className={styles.section}>
@@ -785,7 +1064,6 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
             </>
           )}
 
-          {/* ===== 3. AI 답변 입력 ===== */}
           {step === 2 && (
             <>
               <section className={styles.section}>
@@ -801,24 +1079,33 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
 
                   {aiLoading && <p className={styles.hint}>파일을 분석해 질문을 만들고 있어요...</p>}
                   {aiError._load && (
-                    <AiError onRetry={() => { setAiError({}); goStep2Next(); }} />
+                    <AiError
+                      message={`${aiError._load} 입력한 내용은 그대로 남아 있어요.`}
+                      onRetry={() => { setAiError({}); goStep2Next(); }}
+                    />
                   )}
 
                   {questions.map((q) => {
-                    const isFollow = !!q.followUpOf;
-                    const parentId = q.followUpOf ?? q.id;
-                    const number = baseQuestions.findIndex((x) => x.id === parentId) + 1;
-                    const showText = q.text && q.text !== `질문 ${number}`;
+                    const parentId = q.followUpOf ?? q.parentQuestionId;
+                    const isFollow = !!parentId;
+                    const resolvedParentId = parentId ?? q.id;
+                    const number = baseQuestions.findIndex((x) => x.id === resolvedParentId) + 1;
+                    // 같은 질문에 달린 추가 질문 중 몇 번째인지 (서버 sequence는 전체 순번이라 쓰지 않음)
+                    const followIndex = isFollow
+                      ? questions
+                          .filter((x) => (x.followUpOf ?? x.parentQuestionId) === parentId)
+                          .findIndex((x) => x.id === q.id) + 1
+                      : 0;
 
                     return (
                       <div key={q.id} className={styles.field}>
                         {isFollow && (
-                          <span className={extra.badge}>AI 추가 질문 {q.followUpIndex}/{MAX_FOLLOW_UP}</span>
+                          <span className={extra.badge}>AI 추가 질문 {followIndex}/{MAX_FOLLOW_UP}</span>
                         )}
                         <label className={extra.qLabel}>Q. 질문 {number}</label>
-                        {showText && <p className={styles.hint}>{q.text}</p>}
+                        {q.text && <p className={styles.hint}>{q.text}</p>}
 
-                        <div onBlur={() => !isFollow && analyzeAnswer(q)}>
+                        <div onBlur={() => analyzeAnswer(q)}>
                           <MultiInput
                             multiline
                             hideAdd={isFollow}
@@ -833,18 +1120,30 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
                             같은 주제의 추가 질문은 최대 {MAX_FOLLOW_UP}회까지 제공돼요.
                           </p>
                         )}
-                        {aiError[q.id] && <AiError onRetry={() => analyzeAnswer(q)} />}
+                        {aiError[q.id] === 'ai' && <AiError onRetry={() => analyzeAnswer(q)} />}
+                        {aiError[q.id] === 'save' && (
+                          <AiError
+                            message="답변을 저장하지 못했어요. 네트워크를 확인하고 다시 시도해 주세요."
+                            onRetry={() => analyzeAnswer(q)}
+                          />
+                        )}
                       </div>
                     );
                   })}
                 </div>
               </section>
 
-              <Footer onPrev={() => setStep(1)} onNext={() => step3Valid && setStep(3)} nextEnabled={step3Valid} />
+              <Footer
+                onPrev={() => setStep(1)}
+                onNext={goStep3Next}
+                nextEnabled={step3Valid}
+                loading={confirming}
+                loadingLabel="저장 중..."
+                warning={confirmError}
+              />
             </>
           )}
 
-          {/* ===== 4. 마감 설정 ===== */}
           {step === 3 && (
             <>
               <section className={styles.section}>
@@ -855,28 +1154,18 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
                 />
 
                 <div className={styles.dlWrap}>
-                  {/* 마감일 */}
                   <div className={styles.dlBlock}>
-                    <p className={styles.dlLabel}>인수인계 마감일을 지정해 주세요.</p>
+                    <p className={styles.dlLabel}>인수인계 마감일</p>
                     <div className={styles.dlDateRow}>
-                      <DateSelect label="년" value={closing.year} onChange={changeYear} options={yearOptions} placeholder="0000" listMax={5} />
-                      <span className={styles.dlUnit}>년</span>
-                      <DateSelect label="월" value={closing.month} onChange={changeMonth} options={monthOptions} placeholder="00" />
-                      <span className={styles.dlUnit}>월</span>
-                      <DateSelect label="일" value={closing.day} onChange={(d) => setClose({ day: d })} options={dayOptions} placeholder="00" listMax={5} />
-                      <span className={styles.dlUnit}>일</span>
+                      <span>{deadline ? deadline.replaceAll('-', '.') : '-'}</span>
                       {dLabel && <strong className={styles.dlDday}>{dLabel}</strong>}
                     </div>
-                    <p className={styles.dlHint}>오늘 이후 최대 31일까지 설정할 수 있어요. 이후 연장이 필요하면 관리자(회장)에게 요청하세요.</p>
-                    {deadlineOutOfRange && (
-                      <p className={styles.dlWarning} role="alert">선택할 수 없는 날짜예요. 오늘부터 31일 후({maxDeadline})까지 선택해 주세요.</p>
-                    )}
+                    <p className={styles.dlHint}>1단계에서 정한 마감일이에요. 연장이 필요하면 인수인계 목록의 '기간 연장하기'에서 연장할 수 있어요.</p>
                   </div>
 
-                  {/* 후임자 이메일 */}
                   <div className={styles.dlBlock}>
                     <p className={styles.dlLabel}>
-                      인수인계서 공유를 위해 후임자의 이메일을 입력해 주세요. <span className={styles.dlOptional}>(선택)</span>
+                      인수인계서 공유를 위해 후임자의 이메일을 입력해 주세요.
                     </p>
                     <div className={styles.dlSuccessors}>
                       {closing.successors.map((r, i) => {
@@ -923,9 +1212,11 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
                       </button>
                     </div>
                     {!emailsValid && <p className={styles.dlWarning} role="alert">이메일 형식을 확인해 주세요.</p>}
+                    {emailsValid && !successorsValid && (
+                      <p className={styles.dlWarning} role="alert">후임자는 이름과 이메일을 모두 입력해 주세요.</p>
+                    )}
                   </div>
 
-                  {/* 완성도 */}
                   <div className={styles.dlBlock}>
                     <p className={styles.dlLabel}>해당 인수인계의 최소 완성도 게이지를 설정해 주세요.</p>
                     <GaugeSlider
@@ -939,7 +1230,6 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
                     </p>
                   </div>
 
-                  {/* 퀴즈 커트라인 */}
                   <div className={styles.dlBlock}>
                     <p className={styles.dlLabel}>해당 인수인계의 퀴즈 정답률 커트라인을 설정해 주세요.</p>
                     <GaugeSlider
@@ -953,14 +1243,65 @@ export default function HandoverCreate({ organizationId, accessToken, currentMem
                     </p>
                   </div>
 
-                  {/* 초대 코드 */}
-                  <div className={styles.dlInviteRow}>
-                    <div className={styles.dlCodeBox} aria-live="polite">{closing.inviteCode}</div>
-                    <button type="button" className={styles.dlCodeBtn} onClick={generateCode} disabled={codeLoading}>
-                      {codeLoading ? '생성 중...' : '초대 코드 생성'}
-                    </button>
-                  </div>
+                  {/* 후임자 줄마다 초대 코드 · 발급 전이면 '초대 코드 생성', 발급 후엔 '코드 복사' */}
+                  {(inviteRows.length > 0 ? inviteRows : [{ email: '', name: '' }]).map((r) => {
+                    const info = r.email ? inviteCodes[r.email] : null;
+                    const code = info?.code ?? '';
+                    const copied = code && copiedEmail === r.email;
+                    const expiry = formatInviteExpiry(info?.expiresAt);
+                    return (
+                      <div key={r.email || 'empty'}>
+                      <div className={styles.dlInviteRow}>
+                        <div className={styles.dlCodeBox} aria-live="polite">
+                          {r.name && <span className={styles.dlCodeOwner}>{r.name}</span>}
+                          <span className={code ? styles.dlCodeText : styles.dlCodeEmpty}>
+                            {code || (r.email ? '초대 코드 생성 전' : '')}
+                          </span>
+                        </div>
+                        {code ? (
+                          <button
+                            type="button"
+                            className={`${styles.dlCodeBtn} ${styles.dlCopyBtn} ${copied ? styles.dlCopyDone : ''}`}
+                            onClick={() => copyInviteCode(r.email)}
+                            aria-label={`${r.name} 초대 코드 ${copied ? '복사됨' : '복사'}`}
+                          >
+                            {copied ? '✓ 복사 완료' : '코드 복사'}
+                          </button>
+                        ) : (
+                          <button type="button" className={styles.dlCodeBtn} onClick={generateCode} disabled={codeLoading}>
+                            {codeLoading ? '생성 중...' : '초대 코드 생성'}
+                          </button>
+                        )}
+                      </div>
+                      {code && (expiry || info.emailSent === false) && (
+                        <p className={styles.dlCodeMeta}>
+                          {expiry}
+                          {info.emailSent === false && (
+                            <>
+                              {expiry && ' · '}
+                              <span className={styles.dlMailFail}>메일을 보내지 못했어요. 코드를 복사해 전달하거나</span>
+                              <button
+                                type="button"
+                                className={styles.dlResendBtn}
+                                onClick={() => resendInvite(r)}
+                                disabled={Boolean(resending)}
+                              >
+                                {resending === r.email ? '보내는 중...' : '다시 보내기'}
+                              </button>
+                            </>
+                          )}
+                        </p>
+                      )}
+                      </div>
+                    );
+                  })}
+                  {Object.keys(inviteCodes).length > 0 && (
+                    <p className={styles.dlHint}>
+                      초대 코드는 인수인계 목록의 카드 메뉴 → '후임자 초대하기'에서 다시 확인하거나 새로 발급할 수 있어요.
+                    </p>
+                  )}
                   {codeError && <p className={styles.dlWarning} role="alert">{codeError}</p>}
+                  {!codeError && inviteGuide && <p className={styles.dlHint}>{inviteGuide}</p>}
                 </div>
               </section>
 

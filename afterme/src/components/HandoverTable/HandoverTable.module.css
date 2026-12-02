@@ -20,22 +20,23 @@
   font-size: 14px;
   color: var(--gray-6);
 }
-.row {
-  cursor: pointer;
-  transition: background-color 0.15s ease;
-}
-.row:hover {
-  background-color: #f7faff;
-}
 .titleCell {
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.titleCell a:hover {
-  color: var(--blue-6);
+.titleLink {
   text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.titleLink:hover {
+  color: var(--blue-6);
+}
+.titleLink:focus-visible {
+  outline: 2px solid var(--blue-6);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 .score {
   font-size: 13px;

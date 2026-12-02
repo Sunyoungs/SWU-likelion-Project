@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import styles from './Notifications.module.css';
 import bellIcon from '../assets/images/icon-bell.svg';
@@ -8,6 +8,8 @@ import deadlineIcon from '../assets/images/noti-deadline.svg';
 import quizIcon from '../assets/images/noti-quiz.svg';
 import documentIcon from '../assets/images/noti-document.svg';
 import inviteIcon from '../assets/images/noti-invite.svg';
+import { emitUnreadCount, getNotifications, markNotificationRead } from '../api/notification';
+import { clearTokens } from '../api/auth';
 
 const PAGE_SIZE = 6;
 
@@ -32,17 +34,85 @@ const FILTERS = [
   { key: 'invite', label: '초대', types: ['invite'] },
 ];
 
-// TODO: 서버 연동 시 삭제하고 실제 알림 목록 API로 교체 (테스트용 임시 데이터)
-const now = Date.now();
-const minutesAgo = (m) => new Date(now - m * 60 * 1000).toISOString();
-const MOCK_NOTIFICATIONS = [
-  { id: 1, type: 'question', message: '후임자가 새로운 질문을 남겼어요.', createdAt: minutesAgo(0), isRead: false, link: '/qna' },
-  { id: 2, type: 'deadline', message: '인수인계 마감이 3일 남았어요.', createdAt: minutesAgo(0), isRead: false, link: '/handovers' },
-  { id: 3, type: 'quiz', message: '후임자가 퀴즈를 응시했어요.', createdAt: minutesAgo(0), isRead: false, link: '/quiz' },
-  { id: 4, type: 'question', message: '후임자가 새로운 질문을 남겼어요.', createdAt: minutesAgo(0), isRead: false, link: '/qna' },
-  { id: 5, type: 'document', message: '인수인계를 공개했어요', createdAt: minutesAgo(60 * 24 * 6), isRead: true, link: '/handovers' },
-  { id: 6, type: 'invite', message: '김도윤님을 초대했어요', createdAt: minutesAgo(60 * 24 * 7), isRead: true, link: null },
-];
+/*
+ * 서버 응답 → 화면용 알림 변환
+ * TODO: 알림 API 상세 명세를 받으면 필드 이름과 종류 값을 명세에 맞게 정리
+ *  (지금은 예상되는 이름을 넓게 받아 둠)
+ */
+const TYPE_MAP = {
+  QUESTION: 'question',
+  QUESTION_REGISTERED: 'question',
+  ANSWER: 'answer',
+  ANSWER_COMPLETED: 'answer',
+  INTERVIEW: 'interview',
+  INTERVIEW_REQUEST: 'interview',
+  AI_INTERVIEW_REQUEST: 'interview',
+  DOCUMENT: 'document',
+  DOCUMENT_PUBLISHED: 'document',
+  QUIZ: 'quiz',
+  QUIZ_SUBMITTED: 'quiz',
+  QUIZ_TAKEN: 'quiz',
+  DEADLINE: 'deadline',
+  DEADLINE_IMMINENT: 'deadline',
+  INVITATION: 'invite',
+  INVITE: 'invite',
+  QUESTION_CREATED: 'question',
+  ANSWER_CREATED: 'answer', // 현재 서버 알림 유형: QUESTION_CREATED, ANSWER_CREATED
+  REPLY_CREATED: 'answer',
+  QUIZ_AVAILABLE: 'quiz',
+};
+
+/*
+ * 알림의 연결 대상(target) → 이동할 화면 경로
+ * 노션 명세: data.target = 연결 대상 정보. 정확한 구조는 백엔드 확인 중(요청 1-10)이라
+ * 문자열(경로)과 객체({ projectId, threadId, documentId, versionId, quizSetId }) 모두 받는다.
+ */
+function toLink(raw, type) {
+  const target = raw.target;
+  if (typeof target === 'string') return target.startsWith('/') ? target : null;
+  const t = target ?? {};
+  const projectId = t.projectId ?? raw.projectId;
+  if (!projectId) return raw.link ?? raw.targetUrl ?? null;
+
+  const base = `/handovers/${projectId}`;
+  if (t.threadId) return `${base}/questions/${t.threadId}`;
+  if (t.quizSetId) return `${base}/quizzes`;
+  if (t.versionId) return `${base}/documents?versionId=${t.versionId}`;
+  switch (type) {
+    case 'question':
+    case 'answer':
+      return `${base}/questions`;
+    case 'quiz':
+      return `${base}/quizzes`;
+    case 'deadline':
+      return `${base}/status`;
+    default:
+      return `${base}/documents`;
+  }
+}
+
+function toNotification(raw) {
+  const rawType = String(raw.type ?? raw.notificationType ?? '').toUpperCase();
+  const type = TYPE_MAP[rawType] ?? 'question';
+  return {
+    id: raw.notificationId ?? raw.id,
+    type,
+    message: raw.message ?? raw.content ?? raw.title ?? '',
+    createdAt: raw.createdAt ?? new Date().toISOString(),
+    // 노션 명세: readAt(읽은 시각, 미열람이면 null)
+    isRead: raw.readAt != null || Boolean(raw.isRead ?? raw.read),
+    link: toLink(raw, type),
+  };
+}
+
+// 응답이 배열 / { content: [...] }(페이지) / { notifications: [...] } 어느 형태든 목록만 꺼냄
+function toNotificationList(data) {
+  const body = data && !Array.isArray(data) && 'data' in data ? data.data : data; // axiosClient 빈 배열 대비
+  const list = Array.isArray(body)
+    ? body
+    : body?.content ?? body?.items ?? body?.notifications ?? [];
+  return list.map(toNotification);
+}
 
 /**
  * 중복 알림 방지: 같은 id 의 알림은 하나만 남김 (나중에 받은 정보로 갱신)
@@ -113,13 +183,46 @@ function NotificationItem({ item, onOpen }) {
 
 export default function Notifications() {
   const navigate = useNavigate();
-  const [notifications, setNotifications] = useState(() =>
-    mergeNotifications([], MOCK_NOTIFICATIONS),
-  );
+  const [notifications, setNotifications] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [actionError, setActionError] = useState('');
+
+  // 로그인이 풀린 경우: 토큰 지우고 로그인 화면으로
+  const goLogin = useCallback(() => {
+    clearTokens();
+    navigate('/login');
+  }, [navigate]);
+
+  const loadNotifications = useCallback(async () => {
+    setIsLoading(true);
+    setLoadError('');
+    try {
+      const data = await getNotifications();
+      setNotifications((prev) => mergeNotifications(prev, toNotificationList(data)));
+    } catch (err) {
+      if (err.response?.status === 401) {
+        goLogin();
+        return;
+      }
+      setLoadError('알림을 불러오지 못했어요.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [goLogin]);
+
+  useEffect(() => {
+    loadNotifications();
+  }, [loadNotifications]);
   const [filter, setFilter] = useState('all');
   const [page, setPage] = useState(1);
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
+
+  // 사이드바 빨간 점에 안 읽은 개수를 바로 반영 (불러오기 전·실패 시에는 보내지 않음)
+  useEffect(() => {
+    if (!isLoading && !loadError) emitUnreadCount(unreadCount);
+  }, [unreadCount, isLoading, loadError]);
 
   const filtered = useMemo(() => {
     const target = FILTERS.find((f) => f.key === filter);
@@ -131,9 +234,25 @@ export default function Notifications() {
   const currentPage = Math.min(page, totalPages);
   const pageItems = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
-  const markAsRead = (ids) => {
+  // 화면을 먼저 '읽음'으로 바꾸고 서버에 요청 → 실패한 알림만 원래대로 되돌림
+  const markAsRead = async (ids) => {
+    if (ids.length === 0) return;
+    setActionError('');
     setNotifications((prev) => prev.map((n) => (ids.includes(n.id) ? { ...n, isRead: true } : n)));
-    // TODO: 여기에 읽음 처리 API 호출 (ids)
+
+    // '모두 읽음' 전용 API가 없어서 하나씩 요청
+    const results = await Promise.allSettled(ids.map((id) => markNotificationRead(id)));
+    const failedIds = ids.filter((_, i) => results[i].status === 'rejected');
+    if (failedIds.length === 0) return;
+
+    if (results.some((r) => r.status === 'rejected' && r.reason?.response?.status === 401)) {
+      goLogin();
+      return;
+    }
+    setNotifications((prev) =>
+      prev.map((n) => (failedIds.includes(n.id) ? { ...n, isRead: false } : n)),
+    );
+    setActionError('읽음 처리하지 못한 알림이 있어요. 잠시 후 다시 시도해 주세요.');
   };
 
   // 알림 클릭 → 읽음 처리 후 해당 화면으로 이동
@@ -192,7 +311,24 @@ export default function Notifications() {
         ))}
       </div>
 
-      {filtered.length === 0 ? (
+      {actionError && (
+        <p className={styles.actionError} role="alert">
+          {actionError}
+        </p>
+      )}
+
+      {isLoading && notifications.length === 0 ? (
+        <p className={styles.status} role="status">
+          알림을 불러오는 중…
+        </p>
+      ) : loadError ? (
+        <div className={styles.status} role="alert">
+          {loadError}
+          <button type="button" className={styles.retryButton} onClick={loadNotifications}>
+            다시 시도
+          </button>
+        </div>
+      ) : filtered.length === 0 ? (
         <div className={styles.empty}>
           <div className={styles.emptyIcon}>
             <img src={emptyIcon} alt="" width="64" height="64" />

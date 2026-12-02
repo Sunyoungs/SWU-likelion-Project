@@ -8,6 +8,7 @@ import {
   fetchVersionDetail,
 } from '../api/handoverApi';
 import styles from './DocumentVersions.module.css';
+import { VERSION_BADGE, getVersionBadge } from '../utils/versionBadge';
 
 const pad = (n) => String(n).padStart(2, '0');
 const formatDateTime = (value) => {
@@ -39,7 +40,8 @@ const compareVersions = (prevSections, curSections) => {
   const sections = [];
 
   curSections.forEach((cur, index) => {
-    const prev = prevSections.find((s) => s.key === cur.key);
+    // 버전마다 서버 섹션 id가 달라서, 화면 영역(viewId: 업무 개요 등)이 같으면 같은 섹션으로 비교한다
+    const prev = prevSections.find((s) => s.key === cur.key || (cur.viewId && s.viewId === cur.viewId));
     const groups = [];
 
     const pushGroup = (key, label, before, after) => {
@@ -130,7 +132,6 @@ function DocumentVersions() {
   const selectedIndex = versions.findIndex((v) => String(v.versionId) === String(selectedId));
   const selected = selectedIndex >= 0 ? versions[selectedIndex] : null;
   const previous = selectedIndex >= 0 ? versions[selectedIndex + 1] ?? null : null; // 바로 이전(더 오래된) 버전
-  const latestId = versions[0]?.versionId;
   const selectedVersionId = selected?.versionId;
   const previousVersionId = previous?.versionId;
 
@@ -231,8 +232,14 @@ function DocumentVersions() {
             {versions.map((v) => {
               const isSelected = String(v.versionId) === String(selectedId);
               let badge = null;
-              if (v.status === 'PUBLISHED') badge = { label: '공개 승인', className: styles.badgePublished };
-              else if (String(v.versionId) === String(latestId)) badge = { label: '최신', className: styles.badgeLatest };
+              // 태그: 가장 최신 버전은 '최신', 처음 공개 승인한 버전(v1.0)은 '공개 승인', 나머지는 없음 (utils/versionBadge)
+              const tag = getVersionBadge(v.versionId, versions);
+              if (tag) {
+                badge = {
+                  label: tag.label,
+                  className: tag === VERSION_BADGE.LATEST ? styles.badgeLatest : styles.badgePublished,
+                };
+              }
               return (
                 <li key={v.versionId}>
                   <button

@@ -8,7 +8,8 @@ import CalendarIcon from '../assets/images/Quiz_resultCalendar.svg';
 import CorrectIcon from '../assets/images/Quiz_resultCorrect.svg';
 import WrongIcon from '../assets/images/Quiz_resultWrong.svg';
 import Illust from '../assets/images/Quiz_resultIllust.png';
-import { getAttemptResult } from '../api/quiz';
+import { getAttemptResult, MAX_ATTEMPTS } from '../api/quiz';
+import LoadState from '../components/LoadState';
 import { useApi } from '../hooks/useApi';
 import { daysUntil, formatDateTime, formatDateWithWeekday } from '../utils/date';
 
@@ -17,42 +18,52 @@ const RESULT_TYPE_LABEL = { choice: '객관식', short: '주관식' };
 
 function QuizResult() {
   const { projectId, quizSetId, attemptId } = useParams();
-  const { data: result, error } = useApi(
+  const { data: result, loading, error, reload } = useApi(
     () => getAttemptResult(projectId, quizSetId, attemptId),
     [projectId, quizSetId, attemptId],
   );
 
-  if (error) return <p>채점 결과를 불러오지 못했어요.</p>;
-  if (!result) return null;
+  if (loading || error) return <LoadState loading={loading} error={error} what="채점 결과" onRetry={reload} />;
   return <QuizResultView result={result} />;
 }
 
 function QuizResultView({ result }) {
   const navigate = useNavigate();
   const { projectId, quizSetId, attemptId } = useParams();
-  const { teamName, passingScore, attempt, submittedAt, retakeAt } = result;
+  const { teamName, passingScore, attempt, submittedAt } = result;
   const items = result.items.map((item, index) => ({
     no: index + 1,
     type: RESULT_TYPE_LABEL[item.type],
-    topic: `${item.topicId}. ${item.topicName}`,
+    // 영역 번호가 있으면 '1. 영역명', 없으면(서버 응답) 영역명만
+    topic: item.topicId != null ? `${item.topicId}. ${item.topicName}` : item.topicName,
     correct: item.correct,
     note: item.aiEvaluation,
   }));
+
+  // 재응시 안내는 가장 최근에 제출한 결과에서만, 남은 응시 횟수가 있을 때만 보여 준다.
+  // (서버는 3회차 미통과에도 nextAllowedAt을 주지만 새 응시는 409로 막는다)
+  // 응시 기록을 받지 못했으면(retake = null) 회차 번호로만 판단한다.
+  const { retake } = result;
+  const exhausted = retake
+    ? retake.remainingAttempts <= 0 && retake.ongoingRound == null
+    : attempt != null && attempt >= MAX_ATTEMPTS;
+  const showRetake = !exhausted && (!retake || retake.isLatest);
+  const retakeAt = showRetake ? result.retakeAt : null;
+  const nextRound = retake?.ongoingRound ?? (attempt ?? 1) + 1;
 
   // 남은 일수: 서버가 준 재응시 가능 시각까지 (올림). 0 이하면 지금 재응시 가능
   const retakeInDays = retakeAt ? daysUntil(retakeAt) : 0;
   const canRetake = retakeAt !== null && retakeInDays <= 0;
 
-  const total = items.length;
-  const score = items.filter((item) => item.correct).length;
+  // 맞힌 수와 통과 여부는 서버가 채점한 값을 쓴다
+  const { correctCount: score, totalCount: total, passed } = result;
   const passCount = Math.ceil((total * passingScore) / 100);
   const shortage = Math.max(passCount - score, 0);
-  const passed = shortage === 0;
 
   const subtitle = [
     teamName && `${teamName} 인수인계`,
     `${formatDateTime(submittedAt)} 제출`,
-    `${attempt}회차`,
+    attempt && `${attempt}회차`,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -99,8 +110,8 @@ function QuizResultView({ result }) {
                 <p className={styles.note}>
                   {passed
                     ? canRetake
-                      ? '지금 2차 테스트를 응시할 수 있어요'
-                      : `${retakeInDays}일 후 2차 테스트를 응시할 수 있어요`
+                      ? `지금 ${nextRound}차 테스트를 응시할 수 있어요`
+                      : `${retakeInDays}일 후 ${nextRound}차 테스트를 응시할 수 있어요`
                     : canRetake
                       ? '지금 다시 응시할 수 있어요'
                       : `${retakeInDays}일 후부터 다시 응시할 수 있어요`}
@@ -108,14 +119,33 @@ function QuizResultView({ result }) {
               </div>
             </>
           )}
+
+          {exhausted && (!retake || retake.isLatest) && (
+            <>
+              <div className={styles.divider} />
+
+              <div className={styles.retakeBlock}>
+                <div className={styles.blockLabel}>
+                  <img src={CalendarIcon} alt="" className={styles.calendarIcon} />
+                  <span>응시 횟수</span>
+                </div>
+                <p className={styles.retakeDate}>
+                  {MAX_ATTEMPTS} / {MAX_ATTEMPTS}회
+                </p>
+                <p className={styles.note}>응시 횟수를 모두 사용했어요</p>
+              </div>
+            </>
+          )}
         </div>
 
         {retakeAt && (
           <Button
-            text={passed ? '2차 테스트 보기' : canRetake ? '재응시' : `재응시 (${retakeInDays}일 후)`}
-            variant={canRetake && !passed ? 'primary' : 'white'}
+            text={passed ? `${nextRound}차 테스트 보기` : canRetake ? '재응시' : `재응시 (${retakeInDays}일 후)`}
+            // 아직 응시할 수 없으면 목록의 대기 카드처럼 회색 비활성으로 둔다
+            variant={!canRetake ? 'deactivate' : passed ? 'white' : 'primary'}
             className={styles.retakeButton}
             onClick={canRetake ? () => navigate(`/handovers/${projectId}/quizzes/${quizSetId}/attempts`) : undefined}
+            aria-disabled={!canRetake}
           />
         )}
       </div>

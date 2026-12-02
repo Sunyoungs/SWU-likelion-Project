@@ -20,6 +20,7 @@
   height: 35px;
   margin: 0;
   padding: 0 12px;
+  border-radius: 5px;
   background-color: var(--blue-1);
   font-size: 16px;
   color: var(--blue-6);
@@ -126,6 +127,12 @@
 .questionTitle {
   font-size: 14px;
   color: var(--gray-6);
+  text-decoration: none;
+}
+
+.questionTitle:focus-visible {
+  outline: 2px solid var(--blue-6);
+  outline-offset: 2px;
 }
 
 .questionContent {

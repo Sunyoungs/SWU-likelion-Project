@@ -2,6 +2,7 @@ import React, { useEffect, useId, useState } from 'react';
 import Button from '../Button';
 import { verifyInvitationCode, joinInvitation } from '../../api/handoverApi';
 import { ROLE_LABEL } from '../../utils/handoverFormat';
+import { INVITE_TEXT, inviteErrorMessage } from '../../utils/inviteFlow';
 import styles from './InviteCode.module.css';
 
 const InviteCodeForm = ({ variant = 'inline', onClose, onJoined }) => {
@@ -11,6 +12,7 @@ const InviteCodeForm = ({ variant = 'inline', onClose, onJoined }) => {
   const [invitation, setInvitation] = useState(null);
   const [joining, setJoining] = useState(false);
   const [joinError, setJoinError] = useState('');
+  const [verifyError, setVerifyError] = useState('');
 
   useEffect(() => {
     const trimmed = code.trim();
@@ -29,9 +31,11 @@ const InviteCodeForm = ({ variant = 'inline', onClose, onJoined }) => {
         if (cancelled) return;
         setInvitation(info);
         setStatus('valid');
-      } catch {
+      } catch (err) {
         if (cancelled) return;
         setInvitation(null);
+        // 원인별 문구: 없는 코드 / 이메일 불일치 / 이미 사용된 코드 등
+        setVerifyError(inviteErrorMessage(err, 'verify'));
         setStatus('invalid');
       }
     }, 400);
@@ -52,7 +56,9 @@ const InviteCodeForm = ({ variant = 'inline', onClose, onJoined }) => {
       const result = await joinInvitation(code.trim());
       onJoined?.(result);
     } catch (err) {
-      setJoinError(err?.response?.data?.message || '참여하지 못했어요. 잠시 후 다시 시도해 주세요.');
+      setJoinError(
+        err?.response ? inviteErrorMessage(err, 'join') : '참여하지 못했어요. 잠시 후 다시 시도해 주세요.'
+      );
     } finally {
       setJoining(false);
     }
@@ -80,7 +86,7 @@ const InviteCodeForm = ({ variant = 'inline', onClose, onJoined }) => {
       />
       {status === 'invalid' && (
         <p id={`${inputId}-error`} className={styles.error} role="alert">
-          해당 초대코드는 존재하지 않습니다.
+          {verifyError || INVITE_TEXT.notFound}
         </p>
       )}
 

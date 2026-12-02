@@ -1,0 +1,122 @@
+/* 사이드바 메뉴 카드와 같은 폭·모서리 (180px, radius 17) */
+.switcher {
+  position: relative;
+  width: 180px;
+}
+
+.current {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin: 0;
+  padding: 12px 16px 14px;
+  border: 1px solid var(--gray-1);
+  border-radius: 17px;
+  background-color: white;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.current:hover {
+  border-color: var(--blue-3);
+}
+
+.current:focus-visible,
+.option:focus-visible {
+  outline: 2px solid var(--blue-6);
+  outline-offset: -2px;
+}
+
+.caption {
+  font-size: 11px;
+  letter-spacing: -0.25px;
+  color: var(--gray-3);
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.25px;
+  color: var(--gray-6);
+}
+
+.arrow {
+  flex-shrink: 0;
+}
+
+.roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* 펼친 목록: 카드 바로 아래에 겹쳐 뜬다 */
+.list {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 240px;
+  max-height: 320px;
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  border: 1px solid var(--gray-1);
+  border-radius: 12px;
+  background-color: white;
+  box-shadow: 4px 4px 12px rgba(124, 124, 125, 0.2);
+  list-style: none;
+}
+
+.option {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  margin: 0;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.option:hover {
+  background-color: var(--blue-1);
+}
+
+.selected,
+.selected:hover {
+  background-color: var(--blue-1);
+}
+
+.optionTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  letter-spacing: -0.25px;
+  color: var(--gray-6);
+}
+
+.selected .optionTitle {
+  font-weight: 700;
+}

@@ -49,7 +49,7 @@
   flex-direction: column;
   align-items: center;
   width: 100%;
-  padding: 25px 24px 30px;
+  padding: 40px 32px 44px;
   border-radius: 20px;
   background: var(--blue-1);
 }
@@ -58,8 +58,8 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 40px;
-  width: 200px;
+  gap: 32px;
+  width: 280px;
   max-width: 100%;
 }
 
@@ -96,23 +96,22 @@
 .form {
   display: flex;
   flex-direction: column;
-  gap: 36px;
+  gap: 28px;
   width: 100%;
 }
 
 .fields {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 18px;
   width: 100%;
 }
 
 
 .field {
-  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
 }
 
@@ -127,13 +126,13 @@
 .input {
   display: block;
   width: 100%;
-  height: 30px;
-  padding: 0 10px;
+  height: 36px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 0;
+  border-radius: 6px;
   outline: none;
   background: #fff;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
   letter-spacing: -0.25px;
   color: var(--gray-10);
@@ -168,14 +167,11 @@
 }
 
 .error {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  margin: 3px 0 0;
+  margin: 0;
   font-size: 11px;
-  line-height: 14px;
+  line-height: 1.45;
   letter-spacing: -0.25px;
-  white-space: nowrap;
+  word-break: keep-all;
   color: var(--pink-6);
 }
 
@@ -239,6 +235,22 @@
   cursor: progress;
 }
 
+.submitArea {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.formError {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+  word-break: keep-all;
+  color: var(--pink-6);
+}
+
 .srOnly {
   position: absolute;
   width: 1px;
@@ -256,4 +268,16 @@
   .submit {
     transition: none;
   }
+}
+/* 초대 코드로 넘어온 경우 안내 */
+.inviteNotice {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background-color: var(--blue-1);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+  word-break: keep-all;
+  color: var(--blue-8);
 }

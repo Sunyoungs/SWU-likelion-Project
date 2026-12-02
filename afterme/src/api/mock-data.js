@@ -3,6 +3,8 @@
 // 로그인한 사용자의 역할. 화면 확인용으로 값을 바꿔 가며 쓴다.
 // 'predecessor'(전임자) | 'successor'(후임자)
 export const mockRole = 'successor';
+// 목업에서 로그인한 내 회원 id. 목업 답변은 모두 내가 쓴 것으로 둔다 (전임자로 바꿔 보면 답변 수정 버튼이 보임)
+export const mockUserId = 1;
 
 // 영역(topic). id는 서버가 정한다.
 export const mockTopics = {
@@ -13,27 +15,35 @@ export const mockTopics = {
   5: '업무 개요 · 참고 자료',
 };
 
-// 퀴즈 세트 목록. 응시 기록(attempts)과 다음 응시 정보(nextAttempt)는 서버가 내려준다.
-// - attempts: 최신 응시가 앞. round는 n차, retake는 같은 회차를 다시 본 응시(미달 후 재응시)인지
-// - nextAttempt: 다음에 볼 수 있는 응시. availableAt이 지났으면 지금 응시 가능, 더 볼 응시가 없으면 null
-// 처음 응시 전 화면을 보려면 attempts를 []로, nextAttempt를 { round: 1, retake: false, availableAt: 지금 }으로 바꾼다.
+// 퀴즈 목록 응답과 내 응시 기록 응답 (서버 모양 그대로). api/quiz.js가 실제 응답과 같은 변환을 거쳐 화면에 넘긴다.
+// - mockQuizHistory.attempts: 제출한 응시 기록, 오래된 것이 앞 (서버 순서)
+// - nextAllowedAt: 마지막 응시가 미통과면 제출 3일 뒤, 바로 응시할 수 있으면 null
+// 처음 응시 전 화면을 보려면 attempts를 []로, remainingAttempts를 3으로 바꾼다.
 const QUIZ_DAY_MS = 24 * 60 * 60 * 1000;
 const quizNow = Date.now();
 const quizIso = (days) => new Date(quizNow + days * QUIZ_DAY_MS).toISOString();
-export const mockQuizList = [
-  {
-    id: 1,
-    title: '인수인계 퀴즈 1',
-    questionCount: 10,
-    passingScore: 80,
-    attempts: [
-      { attemptId: 3, round: 1, retake: true, score: 9, total: 10, passed: true, submittedAt: quizIso(0) },
-      { attemptId: 2, round: 1, retake: true, score: 7, total: 10, passed: false, submittedAt: quizIso(-4) },
-      { attemptId: 1, round: 1, retake: false, score: 5, total: 10, passed: false, submittedAt: quizIso(-8) },
-    ],
-    nextAttempt: { round: 2, retake: false, availableAt: quizIso(19) },
-  },
-];
+const RETAKE_WAIT_DAYS = 3;
+const mockAttempt = (attemptNo, correctCount, daysAgo, passingScore) => ({
+  attemptId: attemptNo,
+  attemptNo,
+  correctCount,
+  totalCount: 10,
+  passed: correctCount * 100 >= passingScore * 10,
+  submittedAt: quizIso(-daysAgo),
+});
+export const mockQuizPage = {
+  items: [{ quizSetId: 1, versionId: 1, passingScore: 80, questionCount: 10 }],
+  page: 0,
+  size: 20,
+  totalElements: 1,
+  totalPages: 1,
+};
+export const mockQuizHistory = {
+  attempts: [mockAttempt(1, 5, 5, 80), mockAttempt(2, 7, 1, 80)],
+  nextAllowedAt: quizIso(-1 + RETAKE_WAIT_DAYS),
+  remainingAttempts: 1,
+  ongoingAttempt: null,
+};
 
 const OPTIONS = ['보기 1', '보기 2', '보기 3', '보기 4'];
 
@@ -123,7 +133,10 @@ export const mockSuccessorName = '홍길동';
 const HOUR_MS = 60 * 60 * 1000;
 const qnaNow = Date.now();
 const iso = (ms) => new Date(ms).toISOString();
+let nextReplyId = 1;
 const mockAnswer = (topicId, ms) => ({
+  replyId: nextReplyId++,
+  authorId: mockUserId,
   authorName: mockPredecessorName,
   content: '답변 예시',
   createdAt: iso(ms),
@@ -140,7 +153,7 @@ const mockQuestion = (threadId, topicId, ms, answered) => ({
   authorName: mockSuccessorName,
   createdAt: iso(ms),
   attachments: [],
-  answer: answered ? mockAnswer(topicId, ms + HOUR_MS) : null,
+  answers: answered ? [mockAnswer(topicId, ms + HOUR_MS)] : [], // 답변은 여러 개일 수 있다 (등록순)
 });
 
 export const mockQuestionList = [
