@@ -66,7 +66,9 @@ const normalizeVersionMeta = (raw = {}) => {
   return {
     versionId: raw.versionId ?? raw.id,
     versionNo,
-    versionLabel: raw.versionLabel ?? (versionNo != null ? `v${versionNo}` : 'v1'),
+    // 서버 versionNo(1, 2, 3…) → 화면 버전명 v1.0, v1.1, v1.2… (공개 후 수정할 때마다 1.n으로 이어가요)
+    // versionNo가 있으면 항상 이 값으로 계산해요 (서버가 다른 형식의 이름을 줘도 화면은 1.n으로 통일)
+    versionLabel: versionNo != null ? `v1.${Math.max(0, versionNo - 1)}` : raw.versionLabel ?? 'v1.0',
     status: raw.status ?? 'PUBLISHED', // 'DRAFT' | 'PUBLISHED'
     createdAt: raw.publishedAt ?? raw.createdAt,
     // 초안 수정·공개 때 expectedVersion으로 보내는 버전 번호 (= 초안 revision)
@@ -274,6 +276,7 @@ export const fetchDocumentView = async (projectId, versionId, { preferLatest = f
     documentId,
     taskId: doc.taskId ?? raw?.taskId ?? null,
     version: normalizeVersion({ ...raw, authorName: meta.authorName, description: meta.description }),
+    versions: history.map(normalizeVersionMeta), // 버전 태그(최신 · 공개 승인) 계산용
   };
 };
 
