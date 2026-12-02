@@ -14,6 +14,7 @@ import InfoImg from '../assets/images/update_warning.svg';
 import { fetchHandoverDetail, fetchDocumentView, fetchDocumentVersions, recordDocumentRead, openTaskAttachment, searchDocument, uploadTaskAttachment, createRevisionDraft, updateDocumentDraft, publishDocumentVersion } from '../api/handoverApi';
 import { ROLE } from '../utils/handoverFormat';
 import styles from './DocumentViewer.module.css';
+import { getVersionBadge } from '../utils/versionBadge';
 
 const SEARCH_FILTERS = [
   { key: 'ALL', label: '전체' },
@@ -55,7 +56,7 @@ const makeSnippet = (text, keyword, radius = 40) => {
   return `${start > 0 ? '… ' : ''}${value.slice(start, end)}${end < value.length ? ' …' : ''}`;
 };
 
-// 버전 라벨: 서버 versionNo 기준 'v3' (목업은 'v1.2' 형식)
+// 버전 라벨: 'v1.0' → 'v1.1' → 'v1.2' … (서버 versionNo 1, 2, 3 을 1.n으로 바꿔 보여 줘요)
 const parseLabel = (label) => {
   const m = /v?(\d+)(?:\.(\d+))?/.exec(label || '');
   return m ? [Number(m[1]), m[2] != null ? Number(m[2]) : null] : null;
@@ -151,6 +152,7 @@ function DocumentViewer() {
   const [documentId, setDocumentId] = useState(null);
   const [taskId, setTaskId] = useState(null);
   const [version, setVersion] = useState(null);
+  const [versions, setVersions] = useState([]); // 버전 이력 (태그 계산용)
   const [originalSections, setOriginalSections] = useState([]); 
   const [sections, setSections] = useState([]); 
   const [loading, setLoading] = useState(true);
@@ -205,6 +207,11 @@ function DocumentViewer() {
         setDocumentId(view.documentId);
         setTaskId(view.taskId ?? null);
         setVersion(view.version);
+        // 후임자는 공개된 버전만 볼 수 있어서, 공개된 버전 중에서 최신을 따져요
+        const visible = detail.myRole === ROLE.SUCCESSOR
+          ? (view.versions ?? []).filter((v) => v.status === 'PUBLISHED')
+          : view.versions ?? [];
+        setVersions(visible);
         setOriginalSections(view.version.sections);
         setSections(view.version.sections);
         setActiveKey(view.version.sections[0]?.key ?? null);
@@ -509,6 +516,11 @@ function DocumentViewer() {
 
   const title = project?.title ?? '';
   const isDraft = version.status === 'DRAFT';
+  // 열려 있는 버전의 태그: 버전 확인 화면과 같은 규칙 (최신 / 처음 공개 승인 / 없음)
+  // 이력을 못 불러왔으면 예전처럼 초안 · 공개 승인으로 보여 줘요
+  const versionTag = versions.length > 0
+    ? getVersionBadge(version.versionId, versions)
+    : { key: isDraft ? 'draft' : 'published', label: isDraft ? '초안' : '공개 승인' };
 
   const searchPanel = (
     <div className={styles.results}>
@@ -669,14 +681,7 @@ function DocumentViewer() {
               ))}
           </ul>
         )}
-
-        {showUpload && (
-          <div className={styles.addRow}>
-            <button type="button" className={styles.addBtn} onClick={openFilePicker}>
-              추가
-            </button>
-          </div>
-        )}
+        {/* 파일 추가는 위 업로드 구간(끌어오기 · '파일을 선택')으로만 해요 */}
       </>
     );
   };
@@ -711,9 +716,15 @@ function DocumentViewer() {
           <div className={styles.versionCard}>
             <div className={styles.versionTop}>
               <strong className={styles.versionLabel}>{version.versionLabel}</strong>
-              <span className={`${styles.versionBadge} ${isDraft ? styles.draftBadge : ''}`}>
-                {isDraft ? '초안' : '공개 승인'}
-              </span>
+              {versionTag && (
+                <span
+                  className={`${styles.versionBadge} ${
+                    versionTag.key === 'latest' ? styles.latestBadge : versionTag.key === 'draft' ? styles.draftBadge : ''
+                  }`}
+                >
+                  {versionTag.label}
+                </span>
+              )}
             </div>
             <p className={styles.versionMeta}>작성자 {version.authorName || '-'}</p>
             {version.description && <p className={styles.versionDesc}>{version.description}</p>}
