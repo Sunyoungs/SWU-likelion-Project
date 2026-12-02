@@ -6,6 +6,8 @@ import Modal, { modalStyles } from '../components/Modal';
 import SearchImg from '../assets/images/document_search.svg';
 import WarningImg from '../assets/images/document_warning.svg';
 import FileImg from '../assets/images/document_file.svg';
+import DocumentFileImg from '../assets/images/document_fileDocument.svg';
+import { isImageFile } from '../utils/fileType';
 import DownloadImg from '../assets/images/document_download.svg';
 import DeleteImg from '../assets/images/document_delete.svg';
 import ExternalImg from '../assets/images/document_external.svg';
@@ -632,7 +634,7 @@ function DocumentViewer() {
             {section.attachments.map((file) => (
               <li key={file.attachmentId} className={styles.file}>
                 <span className={styles.fileIcon}>
-                  <img src={FileImg} alt="" width={20} height={20} />
+                  <img src={isImageFile(file.fileName, file.contentType) ? FileImg : DocumentFileImg} alt="" width={20} height={20} />
                 </span>
                 <span className={styles.fileName}>
                   <Highlight text={file.fileName} keyword={keyword} />
@@ -664,7 +666,7 @@ function DocumentViewer() {
               pendingFiles.map(({ id, file }) => (
                 <li key={id} className={`${styles.file} ${styles.filePending}`}>
                   <span className={styles.fileIcon}>
-                    <img src={FileImg} alt="" width={20} height={20} />
+                    <img src={isImageFile(file.name, file.type) ? FileImg : DocumentFileImg} alt="" width={20} height={20} />
                   </span>
                   <span className={styles.fileName}>{file.name}</span>
                   <span className={styles.fileSize}>{formatFileSize(file.size)}</span>
