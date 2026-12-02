@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import styles from './HandoverCreate.module.css';
 import { ApiError, createHandoverApi } from '../api/handoverCreateApi';
 import { saveInviteCode } from '../utils/inviteCodeStore';
+import { copyText } from '../utils/copyText';
+import { formatInviteExpiry, inviteSendErrorMessage } from '../utils/inviteFlow';
 
 const extra = styles;
 
@@ -56,7 +58,6 @@ const INITIAL_CLOSING = {
   successors: [{ email: '', name: '' }],
   completion: MIN_COMPLETION,
   quizCutoff: MIN_QUIZ_CUTOFF,
-  inviteCode: '',
 };
 
 const seoulToday = () =>
@@ -400,8 +401,12 @@ export default function HandoverCreate({ accessToken, createdProject, onCreated 
   const maxDeadline = addDays(today, MAX_DEADLINE_DAYS);
   const [closing, setClosing] = useState(INITIAL_CLOSING);
   const [codeLoading, setCodeLoading] = useState(false);
-  // 초대 코드를 발급한 이메일 (화면 갱신용 · serverRef.invitedEmails와 같은 내용)
-  const [invitedList, setInvitedList] = useState([]);
+  // 후임자별 초대 { email: { code, emailSent, expiresAt } } (코드는 후임자마다 따로 발급돼요)
+  const [inviteCodes, setInviteCodes] = useState({});
+  const [resending, setResending] = useState(''); // 메일 다시 보내는 중인 이메일
+  const [copiedEmail, setCopiedEmail] = useState(''); // 방금 복사한 후임자 → 3초간 '복사 완료'
+  const copyTimer = useRef(null);
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
   const [codeError, setCodeError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
@@ -447,12 +452,14 @@ export default function HandoverCreate({ accessToken, createdProject, onCreated 
     return EMAIL_RE.test(email) && !!name;
   });
   // 마지막 단계: 후임자(이메일+이름) 1명 이상 + 입력한 후임자 모두 초대 코드 발급까지 해야 생성 가능
-  const filledEmails = closing.successors
+  // 초대 코드 줄: 이메일·이름을 다 입력한 후임자 (같은 이메일은 한 줄)
+  const inviteRows = closing.successors
     .map((r) => ({ email: r.email.trim(), name: r.name.trim() }))
     .filter((r) => r.email && r.name)
-    .map((r) => r.email);
+    .filter((r, i, list) => list.findIndex((x) => x.email === r.email) === i);
+  const filledEmails = inviteRows.map((r) => r.email);
   const hasSuccessor = filledEmails.length > 0;
-  const allInvited = hasSuccessor && filledEmails.every((email) => invitedList.includes(email));
+  const allInvited = hasSuccessor && filledEmails.every((email) => Boolean(inviteCodes[email]?.code));
   const step4Valid = deadlineReady && emailsValid && successorsValid && allInvited;
   let inviteGuide = '';
   if (emailsValid && successorsValid) {
@@ -693,18 +700,42 @@ export default function HandoverCreate({ accessToken, createdProject, onCreated 
     const pending = filledSuccessors().filter((r) => !s.invitedEmails.has(r.email));
     if (pending.length === 0) return;
 
-    const issued = await api.createInvitations(
+    await api.createInvitations(
       s.projectId,
       pending,
-      (email, code) => {
-        s.invitedEmails.add(email);
-        setInvitedList((list) => (list.includes(email) ? list : [...list, email]));
-        saveInviteCode(s.projectId, email, code); // 목록의 '후임자 초대하기' 모달에서 다시 보여 줘요
-      },
+      onInvited,
       role
     );
-    const code = Object.values(issued).find(Boolean);
-    if (code) setClosing((c) => ({ ...c, inviteCode: c.inviteCode || code }));
+  };
+
+  // 초대 한 건 발급·재전송 결과 저장 (목록의 '후임자 초대하기' 모달에서도 다시 보여 줘요)
+  const onInvited = (email, code, info) => {
+    const s = serverRef.current;
+    s.invitedEmails.add(email);
+    setInviteCodes((m) => ({ ...m, [email]: { code, emailSent: info?.emailSent !== false, expiresAt: info?.expiresAt ?? null } }));
+    saveInviteCode(s.projectId, email, code, info?.expiresAt);
+  };
+
+  // 메일 발송 실패(emailSent: false) → 같은 API로 다시 보내요. 유효한 코드가 있으면 서버가 같은 코드로 다시 보내요.
+  const resendInvite = async (row) => {
+    const s = serverRef.current;
+    if (resending || !s.projectId) return;
+    setResending(row.email);
+    setCodeError('');
+    try {
+      await api.createInvitations(s.projectId, [row], onInvited, role);
+    } catch (err) {
+      setCodeError(inviteSendErrorMessage(err, '메일을 다시 보내지 못했어요. 잠시 후 다시 시도해 주세요.'));
+    } finally {
+      setResending('');
+    }
+  };
+
+  const copyInviteCode = async (email) => {
+    await copyText(inviteCodes[email]?.code);
+    setCopiedEmail(email);
+    clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopiedEmail(''), 3000);
   };
 
   const generateCode = async () => {
@@ -723,8 +754,8 @@ export default function HandoverCreate({ accessToken, createdProject, onCreated 
     setCodeError('');
     try {
       await registerSuccessors();
-    } catch {
-      setCodeError('초대 코드를 만들지 못했어요. 잠시 후 다시 시도해 주세요.');
+    } catch (err) {
+      setCodeError(inviteSendErrorMessage(err, '초대 코드를 만들지 못했어요. 잠시 후 다시 시도해 주세요.'));
     } finally {
       setCodeLoading(false);
     }
@@ -742,7 +773,8 @@ export default function HandoverCreate({ accessToken, createdProject, onCreated 
       successors: closing.successors, answeredCount,
       tasks: s.tasks, sessions: s.sessions,
       uploadedFiles: s.uploaded, // File → 첨부 id (HandoverFlow가 초안 저장 때 사용)
-      invited: s.invitedEmails.size > 0, inviteCode: closing.inviteCode,
+      // 이미 발급한 코드 → 공개 단계(HandoverFlow)에서 같은 후임자에게 다시 발급하지 않아요
+      invited: s.invitedEmails.size > 0, invitedCodes: Object.fromEntries(Object.entries(inviteCodes).map(([email, v]) => [email, v.code])),
     });
 
     if (createdProject) {
@@ -1211,12 +1243,63 @@ export default function HandoverCreate({ accessToken, createdProject, onCreated 
                     </p>
                   </div>
 
-                  <div className={styles.dlInviteRow}>
-                    <div className={styles.dlCodeBox} aria-live="polite">{closing.inviteCode}</div>
-                    <button type="button" className={styles.dlCodeBtn} onClick={generateCode} disabled={codeLoading}>
-                      {codeLoading ? '생성 중...' : '초대 코드 생성'}
-                    </button>
-                  </div>
+                  {/* 후임자 줄마다 초대 코드 · 발급 전이면 '초대 코드 생성', 발급 후엔 '코드 복사' */}
+                  {(inviteRows.length > 0 ? inviteRows : [{ email: '', name: '' }]).map((r) => {
+                    const info = r.email ? inviteCodes[r.email] : null;
+                    const code = info?.code ?? '';
+                    const copied = code && copiedEmail === r.email;
+                    const expiry = formatInviteExpiry(info?.expiresAt);
+                    return (
+                      <div key={r.email || 'empty'}>
+                      <div className={styles.dlInviteRow}>
+                        <div className={styles.dlCodeBox} aria-live="polite">
+                          {r.name && <span className={styles.dlCodeOwner}>{r.name}</span>}
+                          <span className={code ? styles.dlCodeText : styles.dlCodeEmpty}>
+                            {code || (r.email ? '초대 코드 생성 전' : '')}
+                          </span>
+                        </div>
+                        {code ? (
+                          <button
+                            type="button"
+                            className={`${styles.dlCodeBtn} ${styles.dlCopyBtn} ${copied ? styles.dlCopyDone : ''}`}
+                            onClick={() => copyInviteCode(r.email)}
+                            aria-label={`${r.name} 초대 코드 ${copied ? '복사됨' : '복사'}`}
+                          >
+                            {copied ? '✓ 복사 완료' : '코드 복사'}
+                          </button>
+                        ) : (
+                          <button type="button" className={styles.dlCodeBtn} onClick={generateCode} disabled={codeLoading}>
+                            {codeLoading ? '생성 중...' : '초대 코드 생성'}
+                          </button>
+                        )}
+                      </div>
+                      {code && (expiry || info.emailSent === false) && (
+                        <p className={styles.dlCodeMeta}>
+                          {expiry}
+                          {info.emailSent === false && (
+                            <>
+                              {expiry && ' · '}
+                              <span className={styles.dlMailFail}>메일을 보내지 못했어요. 코드를 복사해 전달하거나</span>
+                              <button
+                                type="button"
+                                className={styles.dlResendBtn}
+                                onClick={() => resendInvite(r)}
+                                disabled={Boolean(resending)}
+                              >
+                                {resending === r.email ? '보내는 중...' : '다시 보내기'}
+                              </button>
+                            </>
+                          )}
+                        </p>
+                      )}
+                      </div>
+                    );
+                  })}
+                  {Object.keys(inviteCodes).length > 0 && (
+                    <p className={styles.dlHint}>
+                      초대 코드는 인수인계 목록의 카드 메뉴 → '후임자 초대하기'에서 다시 확인하거나 새로 발급할 수 있어요.
+                    </p>
+                  )}
                   {codeError && <p className={styles.dlWarning} role="alert">{codeError}</p>}
                   {!codeError && inviteGuide && <p className={styles.dlHint}>{inviteGuide}</p>}
                 </div>

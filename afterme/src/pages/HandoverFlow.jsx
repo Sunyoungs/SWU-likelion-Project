@@ -4,6 +4,7 @@ import HandoverGenerating from './HandoverGenerating';
 import HandoverDraft from './HandoverDraft';
 import { ApiError, createHandoverApi } from '../api/handoverCreateApi';
 import { saveInviteCode } from '../utils/inviteCodeStore';
+import { inviteSendErrorMessage } from '../utils/inviteFlow';
 
 const DRAFT_SECTIONS = 6;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -162,15 +163,20 @@ export default function HandoverFlow({
       await saveDraft(values, files);
       const pending = successors.filter((s) => !invited.current.has(s.email));
       if (pending.length > 0) {
-        await api.createInvitations(
-          projectId,
-          pending,
-          (email, code) => {
-            invited.current.set(email, code);
-            saveInviteCode(projectId, email, code); // 목록의 '후임자 초대하기' 모달에서 다시 보여 줘요
-          },
-          project.roleName
-        );
+        try {
+          await api.createInvitations(
+            projectId,
+            pending,
+            (email, code, info) => {
+              invited.current.set(email, code);
+              saveInviteCode(projectId, email, code, info?.expiresAt); // 목록의 '후임자 초대하기' 모달에서 다시 보여 줘요
+            },
+            project.roleName
+          );
+        } catch (err) {
+          // 이미 참여 · 완료된 인수인계 · 전임자 이메일 등 초대 오류는 그 이유를 그대로 보여 줘요
+          throw Object.assign(new Error(inviteSendErrorMessage(err)), { inviteError: true });
+        }
       }
 
       // expectedVersion: 초안의 revision (바로 위 저장으로 갱신된 값)
@@ -181,6 +187,7 @@ export default function HandoverFlow({
         publishedVersionId.current = res?.publishedVersionId ?? meta.versionId;
       }
     } catch (err) {
+      if (err?.inviteError) throw err; // 위에서 만든 초대 오류 문구
       if (err instanceof ApiError) {
         throw new Error(PUBLISH_ERROR[err.status] ?? err.message ?? '공개하지 못했어요. 잠시 후 다시 시도해 주세요.');
       }

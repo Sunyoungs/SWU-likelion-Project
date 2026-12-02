@@ -8,7 +8,7 @@ import InviteCode from '../components/InviteCode';
 import Pagination from '../components/Pagination';
 import Modal from '../components/Modal';
 import { ExtendDeadlineModal, DeleteHandoverModal, SuccessorInviteModal } from '../components/HandoverModals';
-import { getInviteCode, saveInviteCode } from '../utils/inviteCodeStore';
+import { getLatestInvite, saveInviteCode } from '../utils/inviteCodeStore';
 import arrowDown from '../assets/images/card_arrowDown.svg';
 import Empty from '../assets/images/list_empty.svg';
 import { HANDOVERS_CHANGED, fetchHandovers, completeHandover, extendDeadline, deleteHandover, inviteSuccessor } from '../api/handoverApi';
@@ -301,11 +301,11 @@ function HandoverList() {
     await loadHandovers();
   };
 
-  // 이메일로 후임자 초대 → 새로 받은 코드도 저장해 둬요
+  // 이메일로 후임자 초대·재전송 → 받은 코드와 만료 시각을 저장해 둬요
   const handleInviteSend = async (email) => {
     const { projectId, roleName } = inviteTarget;
     const res = await inviteSuccessor(projectId, { email, roleName });
-    saveInviteCode(projectId, email, res.code);
+    saveInviteCode(projectId, email, res.code, res.expiresAt);
     return res;
   };
 
@@ -447,7 +447,7 @@ function HandoverList() {
 
       {inviteTarget && (
         <SuccessorInviteModal
-          code={getInviteCode(inviteTarget.projectId)}
+          saved={getLatestInvite(inviteTarget.projectId)}
           onClose={() => setInviteTarget(null)}
           onSend={handleInviteSend}
         />

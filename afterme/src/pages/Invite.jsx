@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import styles from './Invite.module.css';
 import airplaneImg from '../assets/images/login-airplane.svg';
 import mainlogo from '../assets/images/Main_black_logo.svg';
@@ -15,8 +15,12 @@ const hasToken = () => Boolean(localStorage.getItem('accessToken'));
 
 export default function Invite() {
   const navigate = useNavigate();
-  // 로그인하고 돌아왔으면 입력해 둔 코드를 다시 채워요
-  const [code, setCode] = useState(() => (hasToken() ? readPendingInvite() : ''));
+  const [searchParams] = useSearchParams();
+  // 메일 속 참여 링크(/invite?code=...)로 들어오면 코드를 채워요.
+  // 링크가 없고 로그인하고 돌아왔으면 로그인 전에 입력해 둔 코드를 다시 채워요.
+  const [code, setCode] = useState(
+    () => searchParams.get('code')?.trim() || (hasToken() ? readPendingInvite() : '')
+  );
   const [loggedIn] = useState(hasToken);
   const [invite, setInvite] = useState(null); // 확인된 초대 정보 { organizationId, projectId, projectTitle, roleName }
   const [error, setError] = useState(''); // 값이 있으면 에러 상태: 핑크 안내문 + 핑크 버튼

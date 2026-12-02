@@ -205,18 +205,27 @@ export const verifyInvitationCode = async (code) => {
   };
 };
 
-// 후임자 초대: POST /handovers/{projectId}/invitations  body: { name, email, roleName } (모두 필수) → { code }
-// 목록의 '후임자 초대하기' 모달은 이메일만 받아서, name은 이메일 앞부분으로 채워요. (백엔드에 name 선택값 요청)
+// 후임자 초대·재전송: POST /handovers/{projectId}/invitations  body: { name?, email, roleName } → 201 { code, emailSent, expiresAt, reused }
+// - 같은 이메일에 유효한 미사용 초대가 있으면 기존 코드·만료 시각으로 메일만 다시 보내요 (reused: true, name·roleName 덮어쓰지 않음)
+// - 만료됐으면 새 코드 발급. 목록 모달은 이메일만 받아서 name은 보내지 않아요 (생략 가능)
+// - emailSent: false여도 코드는 발급돼요 → 같은 요청으로 다시 보내면 돼요
+// - 409 ALREADY_JOINED(이미 참여) · 409 HANDOVER_COMPLETED(완료) · 400 PREDECESSOR_CANNOT_BE_INVITED(전임자 이메일)
 export const inviteSuccessor = async (projectId, { email, name, roleName }) => {
-  const body = {
-    name: name?.trim() || email.split('@')[0],
-    email,
-    roleName: roleName?.trim() || '후임자',
-  };
+  const body = { email, roleName: roleName?.trim() || '후임자' };
+  if (name?.trim()) body.name = name.trim();
   const res = USE_MOCK
-    ? { code: `LNK-${String(projectId).padStart(2, '0')}-${Math.random().toString(36).slice(2, 6).toUpperCase()}` }
+    ? {
+        code: `LNK-${String(projectId).padStart(2, '0')}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+        emailSent: true,
+        expiresAt: new Date(Date.now() + 7 * 86400000).toISOString(),
+      }
     : await axiosClient.post(`/handovers/${projectId}/invitations`, body, { skipErrorAlert: true });
-  return { code: res?.code ?? res?.inviteCode ?? '' };
+  return {
+    code: res?.code ?? res?.inviteCode ?? '',
+    emailSent: res?.emailSent !== false,
+    expiresAt: res?.expiresAt ?? null,
+    reused: Boolean(res?.reused),
+  };
 };
 
 // POST /handovers-invitations/join  body: { code }  응답: { projectId }
