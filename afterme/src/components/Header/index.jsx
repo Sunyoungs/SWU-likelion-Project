@@ -7,7 +7,8 @@ const Header = () => {
   return (
     <header className={styles.header}>
       <div className={styles.logoWrapper}>
-        <NavLink to="/"><img src={Logo} /></NavLink>
+        {/* 로고: 로그인한 화면(Layout)에서만 보여서 인수인계 목록으로 보내요 ('/'는 로그인 화면) */}
+        <NavLink to="/handovers" aria-label="인수인계 목록으로"><img src={Logo} alt="AfterMe" /></NavLink>
       </div>
       
       <div className={styles.profileWrapper}>
