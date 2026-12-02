@@ -11,7 +11,7 @@ import DeleteImg from '../assets/images/document_delete.svg';
 import ExternalImg from '../assets/images/document_external.svg';
 import UploadImg from '../assets/images/document_upload.svg';
 import InfoImg from '../assets/images/update_warning.svg';
-import { fetchHandoverDetail, fetchDocumentView, fetchDocumentVersions, recordDocumentRead, openTaskAttachment, searchDocument, uploadTaskAttachment, createRevisionDraft, updateDocumentDraft } from '../api/handoverApi';
+import { fetchHandoverDetail, fetchDocumentView, fetchDocumentVersions, recordDocumentRead, openTaskAttachment, searchDocument, uploadTaskAttachment, createRevisionDraft, updateDocumentDraft, publishDocumentVersion } from '../api/handoverApi';
 import { ROLE } from '../utils/handoverFormat';
 import styles from './DocumentViewer.module.css';
 
@@ -190,10 +190,11 @@ function DocumentViewer() {
       setPendingFiles([]);
       setFileError('');
       try {
-        const [detail, view] = await Promise.all([
-          fetchHandoverDetail(projectId),
-          fetchDocumentView(projectId, versionIdParam),
-        ]);
+        // 전임자는 가장 최근 버전(공개 전 초안 포함)을, 후임자는 공개본을 열어요
+        const detail = await fetchHandoverDetail(projectId);
+        const view = await fetchDocumentView(projectId, versionIdParam, {
+          preferLatest: detail.myRole === ROLE.PREDECESSOR,
+        });
         if (cancelled) return;
 
         setProject(detail);
@@ -393,7 +394,8 @@ function DocumentViewer() {
   const openFilePicker = () => fileInputRef.current?.click();
 
   const handleConfirm = async () => {
-    if (!isPredecessor || !isDirty) {
+    // 공개 안 된 초안을 열었으면 수정이 없어도 업데이트(공개)할 수 있게 해요
+    if (!isPredecessor || (!isDirty && version.status !== 'DRAFT')) {
       navigate('/handovers');
       return;
     }
@@ -434,13 +436,22 @@ function DocumentViewer() {
       }
       const targetVersionId = target.versionId;
 
-      await updateDocumentDraft(projectId, documentId, targetVersionId, {
-        expectedVersion: target.resourceVersion,
-        title: version.title,
-        sections,
-        baseSections: target.sections,
-        newAttachmentIds: uploaded.map((a) => a.attachmentId),
-      });
+      // 바뀐 게 있을 때만 수정 요청 (수정 없이 남아 있던 초안을 공개만 할 수도 있어요)
+      let expectedVersion = target.resourceVersion;
+      if (isDirty) {
+        const saved = await updateDocumentDraft(projectId, documentId, targetVersionId, {
+          expectedVersion: target.resourceVersion,
+          title: version.title,
+          sections,
+          baseSections: target.sections,
+          newAttachmentIds: uploaded.map((a) => a.attachmentId),
+        });
+        expectedVersion = saved.resourceVersion ?? (target.resourceVersion ?? 0) + 1;
+      }
+
+      // 초안은 저장만 하면 공개본(이전 버전)이 그대로라, 다시 열거나 후임자가 열면 수정 전 내용이 보여요.
+      // 저장한 초안을 바로 공개해서 수정 내용이 곧바로 반영되게 해요.
+      await publishDocumentVersion(projectId, documentId, targetVersionId, expectedVersion);
 
       setUpdateModal(null);
       if (String(targetVersionId) !== String(version.versionId)) {

@@ -229,7 +229,8 @@ export const joinInvitation = (code) =>
 // 목록 항목은 { id, taskId, publishedVersionId, title }뿐이라,
 // 공개본이 없는 전임자(초안만 있음)는 이력에서 가장 최근 버전을 연다. 후임자는 공개 문서만 목록에 온다.
 // 상세에는 작성자가 없어 이력의 authorName·description을 붙인다.
-export const fetchDocumentView = async (projectId, versionId) => {
+// preferLatest: 전임자 — 공개본보다 최근 초안이 있으면 그 초안을 연다 (저장만 하고 공개 안 된 수정 내용이 보이도록)
+export const fetchDocumentView = async (projectId, versionId, { preferLatest = false } = {}) => {
   if (USE_MOCK) {
     const res = await mockApi.getDocument(projectId, versionId);
     return { documentId: res.documentId, taskId: res.taskId, version: normalizeVersion(res.version) };
@@ -250,7 +251,9 @@ export const fetchDocumentView = async (projectId, versionId) => {
     .then(toList)
     .catch(() => []);
 
-  const targetVersionId = versionId ?? doc.publishedVersionId ?? history[0]?.versionId;
+  const latestVersionId = [...history].sort((a, b) => (b.versionNo ?? 0) - (a.versionNo ?? 0))[0]?.versionId;
+  const targetVersionId =
+    versionId ?? (preferLatest ? latestVersionId : null) ?? doc.publishedVersionId ?? latestVersionId;
   if (!targetVersionId) return null;
 
   const raw = await axiosClient.get(
@@ -321,6 +324,18 @@ export const updateDocumentDraft = async (
     { skipErrorAlert: true }
   );
   return normalizeVersion(res);
+};
+
+// POST .../versions/{versionId}/publication — 초안 공개 (전임자)
+// 요청: { expectedVersion: 초안 resourceVersion } · 응답: { documentId, publishedVersionId, publishedAt, resourceVersion }
+// 공개해야 문서 목록의 publishedVersionId가 이 버전으로 바뀌어 다시 열거나 후임자가 열 때 수정본이 보인다.
+export const publishDocumentVersion = async (projectId, documentId, versionId, expectedVersion) => {
+  if (USE_MOCK) return { publishedVersionId: versionId };
+  return axiosClient.post(
+    `/handovers/${projectId}/documents/${documentId}/versions/${versionId}/publication`,
+    { expectedVersion: expectedVersion ?? 0 },
+    { skipErrorAlert: true }
+  );
 };
 
 // 업무 첨부 열기
