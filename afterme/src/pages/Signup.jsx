@@ -9,8 +9,8 @@ import { readPendingInvite } from '../utils/inviteFlow';
 // API 명세(POST /api/auth/signup)와 같은 규칙
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const EMAIL_MAX = 255;
-// 8–64자, 영문과 숫자를 각각 하나 이상 포함
-const PASSWORD_REGEX = /^(?=.*[A-Za-z])(?=.*\d).{8,64}$/;
+// 8–64자, 영문·숫자·특수문자를 각각 하나 이상 포함 (공백은 특수문자로 세지 않는다)
+const PASSWORD_REGEX = /^(?=.*[A-Za-z])(?=.*\d)(?=.*[^\p{L}\p{N}\s]).{8,64}$/u;
 const PASSWORD_MAX = 64;
 const NAME_MAX = 50;
 
@@ -26,7 +26,7 @@ function validateField(name, values) {
       return '';
     case 'password':
       if (!value) return '비밀번호를 입력해 주세요.';
-      if (!PASSWORD_REGEX.test(value)) return '영문과 숫자를 포함해 8~64자로 입력해 주세요.';
+      if (!PASSWORD_REGEX.test(value)) return '영문, 숫자, 특수문자를 포함해 8~64자로 입력해 주세요.';
       return '';
     case 'passwordConfirm':
       if (!value) return '비밀번호를 한 번 더 입력해 주세요.';
@@ -206,7 +206,7 @@ export default function Signup() {
                   {...fieldProps('password')}
                   label="비밀번호"
                   type="password"
-                  placeholder="영문, 숫자 포함 8자 이상"
+                  placeholder="영문, 숫자, 특수문자 포함 8자 이상"
                   autoComplete="new-password"
                   maxLength={PASSWORD_MAX}
                 />
