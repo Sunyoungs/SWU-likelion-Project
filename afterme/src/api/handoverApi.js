@@ -57,6 +57,8 @@ export const normalizeHandover = (raw = {}) => ({
   // 서버는 초대할 때 받은 roleName을 후임자 참여자에 저장해서, 후임자 쪽 값은 전임자로 옮기고 후임자는 이름만 보여 줘요.
   ...withRoleOnPredecessor(raw),
   completenessScore: toScore(raw.completeness ?? raw.completenessScore),
+  // 완성도 산정 여부: 전임자 카드는 /completeness의 evaluated로 다시 채워요 (false면 '산정 대기')
+  completenessEvaluated: raw.completenessEvaluated ?? true,
   // ↓ 아래 3개는 현재 명세서 응답에 없음 (백엔드 요청 2-3) → 추가 전까지 기본값
   minCompletenessScore: raw.minimumCompleteness ?? raw.minCompletenessScore ?? 80,
   quizStatus: raw.quizStatus ?? 'NOT_TAKEN', // 'NOT_TAKEN' | 'PASSED' | 'FAILED'
@@ -199,18 +201,29 @@ const quizStatusOf = (quizzes = []) => {
   return quizzes.some((q) => q.passed) ? 'PASSED' : 'FAILED';
 };
 
-// 목록 응답의 quizStatus는 '로그인한 사람의 응시 기록' 기준이라, 전임자 카드는 늘 '미응시'로 와요.
-// 전임자 카드는 완성도 근거(GET /completeness → evidence.quizzes)로 후임자의 응시 결과를 다시 확인해요.
-// 실패하면 서버 값을 그대로 둬요.
+// 전임자 카드(진행 중)는 GET /completeness로 진행 중 완성도와 후임자 퀴즈 결과를 다시 채워요.
+// - 완성도: evaluated가 true면 score를 그대로 표시 (0점도 유효한 점수), false면 '산정 대기'
+// - 퀴즈: 목록 응답의 quizStatus는 '로그인한 사람의 응시 기록' 기준이라 전임자 카드는 늘 '미응시'로 와서,
+//         evidence.quizzes(후임자 응시 결과)로 다시 정해요
+// 실패하면 목록 응답 값을 그대로 둬요.
 export const withSuccessorQuizStatus = async (handovers) => {
   if (USE_MOCK) return handovers;
   return Promise.all(
     handovers.map(async (h) => {
-      if (h.myRole !== 'PREDECESSOR' || h.status === 'COMPLETED' || h.quizStatus === 'PASSED') return h;
+      if (h.myRole !== 'PREDECESSOR' || h.status === 'COMPLETED') return h;
       try {
         const res = await axiosClient.get(`/handovers/${h.projectId}/completeness`, { skipErrorAlert: true });
+        const next = { ...h };
+        if (res?.evaluated === false) {
+          next.completenessEvaluated = false;
+        } else if (res) {
+          next.completenessEvaluated = true;
+          next.completenessScore = toScore(res.score ?? 0);
+        }
+        if (res?.minimumCompleteness != null) next.minCompletenessScore = res.minimumCompleteness;
         const quizzes = res?.evidence?.quizzes;
-        return Array.isArray(quizzes) ? { ...h, quizStatus: quizStatusOf(quizzes) } : h;
+        if (Array.isArray(quizzes) && h.quizStatus !== 'PASSED') next.quizStatus = quizStatusOf(quizzes);
+        return next;
       } catch {
         return h;
       }

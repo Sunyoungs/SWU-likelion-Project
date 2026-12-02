@@ -6,7 +6,7 @@ import RoleBadge from '../RoleBadge';
 import StatusBadge from '../StatusBadge';
 import cardMenu from '../../assets/images/card_menu.svg';
 import cardCheck from '../../assets/images/card_check.svg';
-import { ROLE, HANDOVER_STATUS, QUIZ_STATUS, formatPeriod, getDdayBadge, isCompletenessMet } from '../../utils/handoverFormat';
+import { ROLE, HANDOVER_STATUS, QUIZ_STATUS, formatPeriod, getDdayBadge, isCompletenessMet, completenessText } from '../../utils/handoverFormat';
 import styles from './HandoverCard.module.css';
 
 const HandoverCard = ({ item, myName = '', selected, onSelect, onComplete, onExtend, onDelete, onInvite }) => {
@@ -22,7 +22,8 @@ const HandoverCard = ({ item, myName = '', selected, onSelect, onComplete, onExt
   const dday = getDdayBadge(item.deadline, item.status);
   const isOverdue = !isCompleted && (item.overdue || dday.tone === 'pink');
   const canComplete = !isCompleted && met && item.quizStatus === 'PASSED';
-  const score = Math.max(0, Math.min(100, item.completenessScore));
+  const pending = item.completenessEvaluated === false; // 완성도 산정 대기
+  const score = pending ? 0 : Math.max(0, Math.min(100, item.completenessScore));
   const cutline = Math.max(0, Math.min(100, item.minCompletenessScore));
 
   // 후임자 표시: 후임자가 여러 명이면
@@ -170,8 +171,8 @@ const HandoverCard = ({ item, myName = '', selected, onSelect, onComplete, onExt
 
       <div className={styles.scoreHead}>
         <span>완성도 점수</span>
-        <span className={`${styles.scoreValue} ${met ? styles.met : styles.unmet}`}>
-          {item.completenessScore}점 · {met ? '충족' : '불충족'}
+        <span className={`${styles.scoreValue} ${pending ? styles.pending : met ? styles.met : styles.unmet}`}>
+          {completenessText(item)}
         </span>
       </div>
       <div
@@ -180,7 +181,7 @@ const HandoverCard = ({ item, myName = '', selected, onSelect, onComplete, onExt
         aria-valuenow={score}
         aria-valuemin={0}
         aria-valuemax={100}
-        aria-label={`완성도 ${score}점, 최소 기준 ${cutline}점`}
+        aria-label={pending ? `완성도 산정 대기, 최소 기준 ${cutline}점` : `완성도 ${score}점, 최소 기준 ${cutline}점`}
       >
         <div
           className={`${styles.fill} ${met ? styles.fillMet : styles.fillUnmet}`}
