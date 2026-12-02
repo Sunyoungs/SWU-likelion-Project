@@ -176,3 +176,10 @@
 .staticBtn {
   pointer-events: none;
 }
+
+/* 초대 코드 만료 시각 · 재전송 안내 */
+.codeExpiry {
+  margin: 4px 0 0;
+  font-size: 11px;
+  color: var(--gray-3);
+}

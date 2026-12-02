@@ -26,7 +26,8 @@ const HandoverCard = ({ item, selected, onSelect, onComplete, onExtend, onDelete
   const cutline = Math.max(0, Math.min(100, item.minCompletenessScore));
 
   const menuItems = [
-    { label: '후임자 초대하기', onClick: () => onInvite(item) },
+    // 완료된 인수인계는 초대·재전송이 안 돼요 (409 HANDOVER_COMPLETED)
+    { label: '후임자 초대하기', onClick: () => onInvite(item), hidden: isCompleted },
     { label: '기간 연장하기', onClick: () => onExtend(item), hidden: isCompleted },
     // 삭제: 전임자 카드에서만 (메뉴 자체가 전임자에게만 보여요) · 완료된 인수인계는 후임자가 계속 봐야 해서 숨겨요
     { label: '삭제', onClick: () => onDelete(item), danger: true, hidden: isCompleted },
@@ -111,7 +112,8 @@ const HandoverCard = ({ item, selected, onSelect, onComplete, onExtend, onDelete
         </div>
         <div className={styles.topRight} ref={menuRef}>
           <StatusBadge {...dday} />
-          {isPredecessor && (
+          {/* 완료된 카드는 메뉴 항목이 모두 숨겨져서 ⋮ 버튼도 숨겨요 */}
+          {isPredecessor && menuItems.length > 0 && (
             <>
               <button
                 type="button"

@@ -3,6 +3,8 @@ import Modal, { modalStyles } from '../Modal';
 import Button from '../Button';
 import WarningImg from '../../assets/images/delete_warning.svg';
 import CheckImg from '../../assets/images/card_check.svg';
+import { copyText } from '../../utils/copyText';
+import { formatInviteExpiry, inviteSendErrorMessage, isInviteExpired } from '../../utils/inviteFlow';
 import styles from './HandoverModals.module.css';
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -146,15 +148,20 @@ export const ExtendDeadlineModal = ({ item, onClose, onSubmit }) => {
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const FEEDBACK_MS = 3000; // 복사 '완료' 표시 · 전송 완료 후 창 닫힘까지
 
-// 후임자 초대하기: 생성 때 발급한 초대 코드를 복사하거나, 후임자 이메일로 초대를 보내요.
-// - code: 이 브라우저에 저장해 둔 코드 (없으면 '')
-// - onSend(email): POST /invitations 호출 → { code } (코드가 없을 때는 새 코드를 화면에 보여 줘요)
-export const SuccessorInviteModal = ({ code: initialCode, onClose, onSend }) => {
-  const [code, setCode] = useState(initialCode);
+// 후임자 초대하기: 이 브라우저에 저장해 둔 초대 코드를 복사하거나, 후임자 이메일로 초대(재전송)해요.
+// - saved: 저장해 둔 최근 초대 { email, code, expiresAt } (없으면 null)
+// - onSend(email): POST /invitations → { code, emailSent, expiresAt, reused }
+//   같은 이메일에 유효한 코드가 있으면 서버가 기존 코드로 메일만 다시 보내고, 만료됐으면 새 코드를 발급해요.
+export const SuccessorInviteModal = ({ saved, onClose, onSend }) => {
+  const savedExpired = isInviteExpired(saved?.expiresAt);
+  const [invite, setInvite] = useState(() =>
+    saved?.code && !savedExpired ? { code: saved.code, expiresAt: saved.expiresAt ?? null } : null
+  );
   const [copied, setCopied] = useState(false);
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(saved?.email ?? '');
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
+  const [mailFailed, setMailFailed] = useState(false); // 코드는 발급됐지만 메일 발송 실패 (emailSent: false)
   const [error, setError] = useState('');
   const timers = useRef([]);
 
@@ -162,20 +169,12 @@ export const SuccessorInviteModal = ({ code: initialCode, onClose, onSend }) => 
   const later = (fn) => timers.current.push(setTimeout(fn, FEEDBACK_MS));
 
   const emailValid = EMAIL_REGEX.test(email.trim());
+  const code = invite?.code ?? '';
+  const expiry = formatInviteExpiry(invite?.expiresAt);
 
   const handleCopy = async () => {
     if (!code) return;
-    try {
-      await navigator.clipboard.writeText(code);
-    } catch {
-      // clipboard API를 쓸 수 없는 환경(http 등) 대비
-      const ta = document.createElement('textarea');
-      ta.value = code;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-    }
+    await copyText(code);
     setCopied(true);
     later(() => setCopied(false));
   };
@@ -186,25 +185,27 @@ export const SuccessorInviteModal = ({ code: initialCode, onClose, onSend }) => 
     setError('');
     try {
       const res = await onSend(email.trim());
-      if (!code && res?.code) setCode(res.code);
+      // 보낸 이메일의 코드로 바꿔 보여 줘요 (재초대면 기존 코드, 만료였으면 새 코드)
+      if (res?.code) setInvite({ code: res.code, expiresAt: res.expiresAt ?? null });
+      if (res?.emailSent === false) {
+        setMailFailed(true);
+        return;
+      }
+      setMailFailed(false);
       setSent(true);
       later(onClose);
     } catch (err) {
-      const status = err?.response?.status;
-      setError(
-        status === 403
-          ? '이 인수인계의 전임자만 후임자를 초대할 수 있어요.'
-          : status === 409
-            ? errorMessage(err, '이미 초대했거나 초대할 수 없는 상태예요.')
-            : errorMessage(err, '초대를 보내지 못했어요. 잠시 후 다시 시도해 주세요.')
-      );
+      setError(inviteSendErrorMessage(err));
     } finally {
       setSending(false);
     }
   };
 
-  let sendText = '이메일 전송';
+  let sendText = mailFailed ? '다시 보내기' : '이메일 전송';
   if (sending) sendText = '전송 중...';
+
+  let emptyText = '이메일을 입력하면 초대 코드를 발급해 메일로 보내요.';
+  if (savedExpired) emptyText = '만료된 코드예요. 이메일을 입력해 새로 발급해 주세요.';
 
   return (
     <Modal onClose={sending ? undefined : onClose} labelledBy="invite-title" width={340}>
@@ -213,9 +214,7 @@ export const SuccessorInviteModal = ({ code: initialCode, onClose, onSend }) => 
       </h2>
 
       <div className={styles.codeBox}>
-        <span className={code ? styles.codeText : styles.codeEmpty}>
-          {code || '저장된 초대 코드가 없어요. 이메일로 초대해 주세요.'}
-        </span>
+        <span className={code ? styles.codeText : styles.codeEmpty}>{code || emptyText}</span>
         {code && (
           <button
             type="button"
@@ -228,6 +227,7 @@ export const SuccessorInviteModal = ({ code: initialCode, onClose, onSend }) => 
           </button>
         )}
       </div>
+      {expiry && <p className={styles.codeExpiry}>{expiry}</p>}
 
       <input
         type="email"
@@ -236,13 +236,22 @@ export const SuccessorInviteModal = ({ code: initialCode, onClose, onSend }) => 
         onChange={(e) => {
           setEmail(e.target.value);
           setError('');
+          setMailFailed(false);
         }}
         onKeyDown={(e) => e.key === 'Enter' && handleSend()}
         placeholder="example@gmail.com"
         aria-label="후임자 이메일"
         disabled={sending || sent}
       />
+      <p className={styles.codeExpiry}>
+        유효한 코드가 있으면 같은 코드를 다시 보내고, 만료됐으면 새 코드를 발급해요.
+      </p>
 
+      {mailFailed && !error && (
+        <p className={modalStyles.error} role="alert">
+          코드는 발급됐지만 메일을 보내지 못했어요. 코드를 복사해 전달하거나 다시 보내 주세요.
+        </p>
+      )}
       {error && (
         <p className={modalStyles.error} role="alert">
           {error}

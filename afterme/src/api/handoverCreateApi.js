@@ -363,15 +363,24 @@ export function createHandoverApi(_accessToken) {
       );
     },
 
-    /* POST /handovers/{projectId}/invitations → 후임자 등록 + 참여 코드 발급
+    /* POST /handovers/{projectId}/invitations → 후임자 등록 + 참여 코드 발급 (201)
        successors: [{ email, name }], roleName: 후임자 직무명 (화면에 입력칸이 없어 인수인계 직책을 그대로 써요)
-       onRegistered(email, code): 한 명 등록될 때마다 호출 (중간에 실패해도 이미 등록된 사람을 기억하기 위함)
-       반환: { [email]: code }  (응답: { code }) */
+       응답: { code, emailSent, expiresAt(ISO UTC), reused }
+         - 같은 이메일에 유효한 미사용 초대가 있으면 기존 코드·만료 시각으로 메일만 다시 보내요 (reused: true)
+         - emailSent: false여도 코드는 발급돼요 (메일만 실패 → 같은 API로 다시 보내면 돼요)
+       onRegistered(email, code, info): 한 명 등록될 때마다 호출 (중간에 실패해도 이미 등록된 사람을 기억하기 위함)
+       반환: { [email]: { code, emailSent, expiresAt, reused } } */
     createInvitations: async (projectId, successors, onRegistered, roleName = '') => {
       const out = {};
-      const done = (email, code) => {
-        out[email] = code;
-        onRegistered?.(email, code);
+      const done = (email, res) => {
+        const info = {
+          code: codeOf(res),
+          emailSent: res?.emailSent !== false,
+          expiresAt: res?.expiresAt ?? null,
+          reused: Boolean(res?.reused),
+        };
+        out[email] = info;
+        onRegistered?.(email, info.code, info);
       };
       const url = `/handovers/${projectId}/invitations`;
 
@@ -380,7 +389,7 @@ export function createHandoverApi(_accessToken) {
           const res = await call(() =>
             axiosClient.post(url, { name: s.name, email: s.email, roleName: s.roleName || roleName }, opts())
           );
-          done(s.email, codeOf(res));
+          done(s.email, res);
         }
         return out;
       }
@@ -390,7 +399,7 @@ export function createHandoverApi(_accessToken) {
       const rows = asList(res?.invitations ?? res?.successors ?? res);
       successors.forEach((s, i) => {
         const row = rows.find((r) => r?.email === s.email) ?? rows[i];
-        done(s.email, codeOf(row) || codeOf(res));
+        done(s.email, codeOf(row) ? row : res);
       });
       return out;
     },
