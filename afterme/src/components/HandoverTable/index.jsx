@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import Checkbox from '../Checkbox';
 import RoleBadge from '../RoleBadge';
 import StatusBadge from '../StatusBadge';
-import { getDdayBadge, isCompletenessMet } from '../../utils/handoverFormat';
+import { completenessText, getDdayBadge, isCompletenessMet } from '../../utils/handoverFormat';
 import styles from './HandoverTable.module.css';
 
 const HandoverTable = ({ items, selectedIds, onSelect }) => (
@@ -45,8 +45,8 @@ const HandoverTable = ({ items, selectedIds, onSelect }) => (
               </Link>
             </td>
             <td>
-              <span className={`${styles.score} ${met ? styles.met : styles.unmet}`}>
-                {item.completenessScore}점 · {met ? '충족' : '불충족'}
+              <span className={`${styles.score} ${item.completenessEvaluated === false ? '' : met ? styles.met : styles.unmet}`}>
+                {completenessText(item)}
               </span>
             </td>
             <td>

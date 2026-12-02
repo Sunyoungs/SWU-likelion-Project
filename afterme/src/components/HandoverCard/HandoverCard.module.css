@@ -124,6 +124,10 @@
 .unmet {
   color: var(--pink-8);
 }
+/* 완성도 산정 대기 (evaluated: false) */
+.pending {
+  color: var(--gray-3);
+}
 .bar {
   position: relative;
   height: 6px;

@@ -57,4 +57,12 @@ export const getDdayBadge = (deadline, status) => {
   return { label: `D-${pad(diff)}`, tone: 'orange' };
 };
 
-export const isCompletenessMet = (item) => item.completenessScore >= item.minCompletenessScore;
+// 산정 대기(evaluated: false)면 아직 충족이 아니에요
+export const isCompletenessMet = (item) =>
+  item.completenessEvaluated !== false && item.completenessScore >= item.minCompletenessScore;
+
+// 완성도 문구: '72점 · 충족' / '0점 · 불충족' / '산정 대기'
+export const completenessText = (item) =>
+  item.completenessEvaluated === false
+    ? '산정 대기'
+    : `${item.completenessScore}점 · ${isCompletenessMet(item) ? '충족' : '불충족'}`;
