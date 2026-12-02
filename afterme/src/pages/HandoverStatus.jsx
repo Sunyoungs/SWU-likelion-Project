@@ -84,6 +84,8 @@ function HandoverStatus() {
   }, [projectId]);
 
   const timeline = useMemo(() => buildTimeline(status?.milestones ?? []), [status]);
+  // Today가 몇 번째 칸인지 (비행기·파란 선이 시작점에서 Today까지 이동하는 거리)
+  const todayIndex = timeline.findIndex((step) => step.state === 'today');
 
   if (loading) return <p className={styles.message}>인수인계 현황을 불러오는 중...</p>;
   if (error || !project || !status) return <p className={styles.message}>{error}</p>;
@@ -122,15 +124,23 @@ function HandoverStatus() {
             {ddayText}
           </p>
 
-          <ol className={styles.timeline} aria-label="인수인계 일정">
-            {timeline.map((step) => (
+          {/* 처음 열 때: 파란 선이 시작점에서 Today까지 차오르고, 비행기가 포물선으로 따라와 Today에 닿는다 */}
+          <ol
+            className={`${styles.timeline} ${todayIndex > 0 ? styles.flying : ''}`}
+            style={{ '--today-index': Math.max(todayIndex, 1) }}
+            aria-label="인수인계 일정"
+          >
+            {timeline.map((step, index) => (
               <li
                 key={step.key}
                 className={`${styles.step} ${styles[step.state]}`}
+                style={{ '--i': index }}
                 aria-current={step.state === 'today' ? 'date' : undefined}
               >
                 {step.state === 'today' && (
-                  <img src={PlaneImg} alt="" width={28} height={28} className={styles.plane} />
+                  <span className={styles.planeTrack}>
+                    <img src={PlaneImg} alt="" width={28} height={28} className={styles.plane} />
+                  </span>
                 )}
                 <span className={styles.dot} />
                 <span className={styles.stepLabel}>
