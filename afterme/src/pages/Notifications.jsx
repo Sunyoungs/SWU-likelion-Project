@@ -17,6 +17,7 @@ const PAGE_SIZE = 6;
 const TYPE_META = {
   question: { label: '질문', icon: questionIcon, action: 'Q&A 바로가기' },
   answer: { label: '답변 완료', icon: questionIcon, action: 'Q&A 바로가기' },
+  answerUpdated: { label: '답변 수정', icon: questionIcon, action: 'Q&A 바로가기' },
   interview: { label: 'AI 인터뷰', icon: questionIcon, action: '인터뷰 바로가기' },
   document: { label: '문서 공개', icon: documentIcon, action: '인수인계 바로가기' },
   quiz: { label: '퀴즈', icon: quizIcon, action: '퀴즈 바로가기' },
@@ -27,7 +28,7 @@ const TYPE_META = {
 // 상단 필터 (피그마 tag1) – 전체는 모든 종류
 const FILTERS = [
   { key: 'all', label: '전체' },
-  { key: 'question', label: '질문', types: ['question', 'answer', 'interview'] },
+  { key: 'question', label: '질문', types: ['question', 'answer', 'answerUpdated', 'interview'] },
   { key: 'document', label: '문서 공개', types: ['document'] },
   { key: 'quiz', label: '퀴즈', types: ['quiz'] },
   { key: 'deadline', label: '마감 일정', types: ['deadline'] },
@@ -57,7 +58,8 @@ const TYPE_MAP = {
   INVITATION: 'invite',
   INVITE: 'invite',
   QUESTION_CREATED: 'question',
-  ANSWER_CREATED: 'answer', // 현재 서버 알림 유형: QUESTION_CREATED, ANSWER_CREATED
+  ANSWER_CREATED: 'answer', // 현재 서버 알림 유형: QUESTION_CREATED, ANSWER_CREATED, ANSWER_UPDATED
+  ANSWER_UPDATED: 'answerUpdated', // 전임자가 답변을 수정하면 후임자에게 오는 알림
   REPLY_CREATED: 'answer',
   QUIZ_AVAILABLE: 'quiz',
 };
@@ -81,6 +83,7 @@ function toLink(raw, type) {
   switch (type) {
     case 'question':
     case 'answer':
+    case 'answerUpdated':
       return `${base}/questions`;
     case 'quiz':
       return `${base}/quizzes`;
