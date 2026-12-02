@@ -107,6 +107,8 @@ function QnADetailView({ me, questions, detail, loading, error, onRetry, onChang
 
   const answers = detail?.answers ?? [];
   const latestAnswer = answers[answers.length - 1];
+  // 질문 하나에 답변 하나 (1:1). 답변이 있으면 입력 창 없이 수정만 할 수 있다
+  const hasAnswer = answers.length > 0;
   // 수정은 가장 최근 답변만, 그 답변을 쓴 전임자 본인만 할 수 있다 (답변 authorId = 내 회원 id)
   const canEditLatest = Boolean(latestAnswer) && latestAnswer.authorId === me.userId;
   const canSubmit = answer.trim().length > 0 && !submitting;
@@ -191,20 +193,21 @@ function QnADetailView({ me, questions, detail, loading, error, onRetry, onChang
           />
         </div>
       );
+    } else if (hasAnswer) {
+      // 전임자: 질문 하나에 답변은 하나만. 답변을 단 뒤에는 수정만 할 수 있다
+      if (canEditLatest) {
+        footer = (
+          <Button text="답변 수정" variant="white" className={styles.footerButton} onClick={startEditAnswer} />
+        );
+      }
     } else {
-      // 전임자: 답변이 있어도 추가 답변을 달 수 있다
       footer = (
-        <div className={styles.footerGroup}>
-          {canEditLatest && (
-            <Button text="답변 수정" variant="white" className={styles.footerButton} onClick={startEditAnswer} />
-          )}
-          <Button
-            text="답변 등록"
-            variant={canSubmit ? 'primary' : 'deactivate'}
-            className={styles.footerButton}
-            onClick={submitAnswer}
-          />
-        </div>
+        <Button
+          text="답변 등록"
+          variant={canSubmit ? 'primary' : 'deactivate'}
+          className={styles.footerButton}
+          onClick={submitAnswer}
+        />
       );
     }
   }
@@ -330,13 +333,13 @@ function QnADetailView({ me, questions, detail, loading, error, onRetry, onChang
                   </p>
                 )}
 
-                {/* 전임자: 답변 입력 (답변이 있으면 추가 답변). 답변을 수정하는 동안은 숨긴다 */}
-                {isPredecessor && editingId === null && (
+                {/* 전임자: 아직 답변이 없을 때만 답변 입력 (답변은 하나만 달 수 있고, 이후엔 수정만) */}
+                {isPredecessor && !hasAnswer && editingId === null && (
                   <>
                     <hr className={styles.divider} />
                     <div className={styles.answer}>
                       <label htmlFor="qna-answer" className={styles.answerLabel}>
-                        {answers.length ? '추가 답변 하기' : '답변 하기'}
+                        답변 하기
                       </label>
                       <textarea
                         id="qna-answer"

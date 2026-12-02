@@ -66,12 +66,12 @@ function QuizListView({ quiz }) {
             onStart={() => navigate(basePath)}
           />
         )}
-        {/* 전임자: 응시·결과는 후임자만 볼 수 있어 퀴즈 정보만 보여 준다 */}
+        {/* 전임자: 응시·결과는 후임자만 볼 수 있어 퀴즈 정보와 후임자가 맞힌 개수만 보여 준다 (아직 응시 전이면 -) */}
         {!canAttempt && (
           <QuizInfoCard
             notice="퀴즈 응시와 결과는 후임자만 볼 수 있어요."
             questionCount={questionCount}
-            passCount={passCount}
+            passCount={quiz.successorCorrect ?? '-'}
           />
         )}
         {exhausted && (
