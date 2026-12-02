@@ -64,7 +64,9 @@ export default function Login() {
       await login({ email: email.trim(), password });
       // 일반 로그인이면 예전에 입력하다 만 초대 코드는 버려요 (다음에 초대 코드 화면이 엉뚱하게 채워지지 않게)
       if (!isInviteFlow) savePendingInvite('');
-      navigate(from ?? '/handovers', { replace: Boolean(from) }); // 기본: 인수인계 목록
+      // 로그인 완료 → 로딩 화면(3초) → 인수인계 목록 (초대 코드로 로그인했으면 초대 코드 화면으로 돌아가 참여를 마저 해요)
+      // 로그인 화면을 기록에서 빼서 뒤로 가기로 로그인 화면에 돌아오지 않게 해요
+      navigate('/loading', { replace: true, state: { next: from ?? '/handovers' } });
     } catch (err) {
       setError(getLoginErrorMessage(err));
     } finally {

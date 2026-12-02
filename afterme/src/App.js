@@ -16,7 +16,7 @@ import QuizResult from './pages/QuizResult';
 import QuizExplanation from './pages/QuizExplanation';
 import QnA from './pages/QnA';
 import Mypage from './pages/Mypage';
-import Loading from './pages/Loading';
+import { LoginLoading } from './pages/Loading';
 import Notifications from './pages/Notifications';
 import QnACreate from './pages/QnACreate';
 import QnADetail from './pages/QnADetail';
@@ -33,7 +33,7 @@ function App() {
           <Route path="/login" element={<Login />} />
           <Route path="/join" element={<Signup />} />
           <Route path="/invite" element={<Invite />} />
-          <Route path="/loading" element={<Loading />} />
+          <Route path="/loading" element={<LoginLoading />} />
           <Route element={<Layout />}>
             <Route path="/handovers" element={<HandoverList />} />
             <Route path="notifications" element={<Notifications />} />
