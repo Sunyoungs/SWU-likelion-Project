@@ -108,7 +108,7 @@ function HandoverStatus() {
     <div className={styles.page}>
       <h1 className={styles.title}>인수인계 현황</h1>
       <p className={styles.subtitle}>
-        {project.title} · 전임자 {project.predecessor.name} → 후임자 {project.successor.name}
+        {project.title} · 전임자 {project.predecessor.name} → 후임자 {(project.successors ?? [project.successor]).map((s) => s.name).join(', ')}
       </p>
 
       <div className={styles.cards}>

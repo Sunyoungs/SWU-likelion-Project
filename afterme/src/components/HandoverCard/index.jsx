@@ -9,7 +9,7 @@ import cardCheck from '../../assets/images/card_check.svg';
 import { ROLE, HANDOVER_STATUS, QUIZ_STATUS, formatPeriod, getDdayBadge, isCompletenessMet } from '../../utils/handoverFormat';
 import styles from './HandoverCard.module.css';
 
-const HandoverCard = ({ item, selected, onSelect, onComplete, onExtend, onDelete, onInvite }) => {
+const HandoverCard = ({ item, myName = '', selected, onSelect, onComplete, onExtend, onDelete, onInvite }) => {
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef(null);
@@ -24,6 +24,14 @@ const HandoverCard = ({ item, selected, onSelect, onComplete, onExtend, onDelete
   const canComplete = !isCompleted && met && item.quizStatus === 'PASSED';
   const score = Math.max(0, Math.min(100, item.completenessScore));
   const cutline = Math.max(0, Math.min(100, item.minCompletenessScore));
+
+  // 후임자 표시: 후임자가 여러 명이면
+  // - 전임자 카드: 모두 보여 줘요 (A, B)
+  // - 후임자 카드: 내 이름을 보여 줘요 (참여자 응답에 사용자 id가 없어 로그인한 사람 이름으로 찾아요)
+  const successors = item.successors ?? [item.successor];
+  const successorShown = isPredecessor
+    ? { name: successors.map((s) => s.name).join(', '), assignedRole: '' }
+    : successors.find((s) => myName && s.name === myName) ?? item.successor;
 
   const menuItems = [
     // 완료된 인수인계는 초대·재전송이 안 돼요 (409 HANDOVER_COMPLETED)
@@ -157,7 +165,7 @@ const HandoverCard = ({ item, selected, onSelect, onComplete, onExtend, onDelete
 
       <dl className={styles.people}>
         {personRow('전임자', item.predecessor, isPredecessor)}
-        {personRow('후임자', item.successor, !isPredecessor)}
+        {personRow('후임자', successorShown, !isPredecessor)}
       </dl>
 
       <div className={styles.scoreHead}>
