@@ -23,9 +23,14 @@ const findParticipant = (raw, role) => {
 const withRoleOnPredecessor = (raw) => {
   const predecessor = findParticipant(raw, 'PREDECESSOR');
   const successor = findParticipant(raw, 'SUCCESSOR');
+  // 후임자는 여러 명일 수 있어요 (초대한 순서대로). successor는 첫 번째 후임자
+  const successors = (raw.participants ?? [])
+    .filter((x) => x.role === 'SUCCESSOR')
+    .map((x) => ({ memberId: x.memberId, name: x.name, assignedRole: '' }));
   return {
     predecessor: { ...predecessor, assignedRole: predecessor.assignedRole || successor.assignedRole || raw.roleName || '' },
     successor: { ...successor, assignedRole: '' },
+    successors: successors.length > 0 ? successors : [{ ...successor, assignedRole: '' }],
   };
 };
 

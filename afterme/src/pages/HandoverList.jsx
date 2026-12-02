@@ -14,6 +14,7 @@ import Empty from '../assets/images/list_empty.svg';
 import { HANDOVERS_CHANGED, fetchHandovers, completeHandover, extendDeadline, deleteHandover, inviteSuccessor, withSuccessorQuizStatus } from '../api/handoverApi';
 import { ROLE, HANDOVER_STATUS } from '../utils/handoverFormat';
 import { submitErrorMessage } from '../utils/apiError';
+import { getMe } from '../api/user';
 import styles from './HandoverList.module.css';
 
 const FILTERS = [
@@ -191,6 +192,13 @@ function HandoverList() {
   const location = useLocation();
 
   const [handovers, setHandovers] = useState([]);
+  // 로그인한 사람 이름: 후임자가 여러 명인 카드에서 내 이름을 찾는 데 써요
+  const [myName, setMyName] = useState('');
+  useEffect(() => {
+    getMe()
+      .then((me) => setMyName(me?.name ?? ''))
+      .catch(() => {});
+  }, []);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [filter, setFilter] = useState('ALL');
@@ -364,6 +372,7 @@ function HandoverList() {
           <HandoverCard
             key={item.projectId}
             item={item}
+            myName={myName}
             selected={selectedIds.has(item.projectId)}
             onSelect={handleSelect}
             onComplete={handleComplete}
