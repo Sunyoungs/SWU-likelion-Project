@@ -1,5 +1,6 @@
 import axiosClient from './axiosClient';
 import { toTeamName } from './project';
+import { SERVER_SECTION_TITLE } from '../utils/handoverSections';
 import { mockQuizPage, mockQuizHistory, mockQuizSet, mockQuizGrading, mockQuizAttempt, mockQuizWeakAreas, mockTopics } from './mock-data';
 
 // 퀴즈 API. 백엔드(SWU-likelion-BE quiz 모듈) 응답을 화면이 쓰는 모양으로 바꿔서 돌려준다.
@@ -51,13 +52,21 @@ const getTeamName = (projectId) =>
 
 // ---------- 서버 응답 → 화면 모양 ----------
 
+// 영역(topic): 서버는 문서 섹션 type(OVERVIEW 등)을 그대로 줘요 → 인수인계서 화면과 같은 이름으로 바꿔 보여 줘요
+const topicLabel = (topic) => SERVER_SECTION_TITLE[String(topic ?? '').toUpperCase()] ?? topic ?? '';
+
+// 해설: AI가 끝에 붙이는 근거 섹션 id 표기 '(Section 134, 135)' · '(섹션 12)' 등은 사용자에게 의미가 없어 지워요
+// (근거 섹션 이동은 sectionId로 따로 해요. 백엔드 프롬프트 수정 요청 중)
+const SECTION_REF = /\s*[([（]\s*(?:sections?|섹션)\s*(?:id\s*)?[:#]?\s*\d+(?:\s*[,、·/]\s*\d+)*\s*[)\]）]/gi;
+const cleanExplanation = (text) => (typeof text === 'string' ? text.replace(SECTION_REF, '').trim() : text ?? '');
+
 // 문제: { questionId, type, stem, options, topic, category } (결과 응답에는 sectionId도 있다)
 const normalizeQuestion = (q) => ({
   id: q.questionId,
   type: toType(q.type),
   category: CATEGORY_LABEL[q.category] ?? '',
   topicId: q.topic, // 서버는 영역 id 없이 이름(topic)만 준다. 이름을 id처럼 쓴다.
-  topicName: q.topic,
+  topicName: topicLabel(q.topic),
   sectionId: q.sectionId ?? null, // 근거 문서 섹션 (해설의 '해당 섹션 다시 읽기')
   text: q.stem,
   options: q.options,
@@ -140,7 +149,7 @@ const normalizeResult = (raw, teamName) => {
       questionId: q.questionId,
       type: questions[i].type,
       topicId: null, // 영역 번호가 없어 '1. 영역명' 대신 영역명만 보인다
-      topicName: q.topic,
+      topicName: topicLabel(q.topic),
       correct: q.correct,
       aiEvaluation: q.aiEvaluation ?? '', // 단답형 AI 평가. 서버에 없음
     })),
@@ -148,12 +157,12 @@ const normalizeResult = (raw, teamName) => {
     grading: Object.fromEntries(
       raw.questions.map((q) => [
         q.questionId,
-        { correct: q.correct, answerIndex: q.correctOption, myIndex: q.selectedOption, explanation: q.explanation },
+        { correct: q.correct, answerIndex: q.correctOption, myIndex: q.selectedOption, explanation: cleanExplanation(q.explanation) },
       ]),
     ),
     weakAreas: raw.topics.map((t) => ({
       topicId: t.topic,
-      topicName: t.topic,
+      topicName: topicLabel(t.topic),
       correct: t.correctCount,
       total: t.totalCount,
     })),
