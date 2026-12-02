@@ -53,6 +53,7 @@
   font-weight: 400;
   letter-spacing: -0.25px;
   color: var(--blue-6);
+  border-radius: 5px;
 }
 
 /* 모두 읽음 처리 (기능 명세 추가 – 피그마 Button 스타일 사용) */
