@@ -205,8 +205,32 @@ export async function getQuizList(projectId) {
   ]);
   const items = page?.items ?? [];
   const histories = await Promise.all(items.map((raw) => getAttemptHistory(projectId, raw.quizSetId)));
-  return items.map((raw, i) => normalizeQuiz(raw, histories[i], teamName));
+  // 응시 기록을 볼 수 없는 사람(전임자)은 /completeness의 후임자 퀴즈 결과로 '맞힌 개수 / 문항 수'를 보여 준다
+  const outcomes = histories.some((h) => h == null) ? await getSuccessorQuizOutcomes(projectId) : [];
+  return items.map((raw, i) => {
+    const quiz = normalizeQuiz(raw, histories[i], teamName);
+    if (histories[i] == null) quiz.successorCorrect = toSuccessorCorrect(raw, outcomes);
+    return quiz;
+  });
 }
+
+// 후임자 퀴즈 결과 (전임자용)
+// GET /handovers/{projectId}/completeness → evidence.quizzes: [{ userId, versionId, bestScore, passed }]
+// 실패하면 빈 목록 (퀴즈 정보는 그대로 보여 준다)
+const getSuccessorQuizOutcomes = (projectId) =>
+  axiosClient
+    .get(`/handovers/${projectId}/completeness`, { skipErrorAlert: true })
+    .then((res) => res?.evidence?.quizzes ?? [])
+    .catch(() => []);
+
+// 이 퀴즈 세트(버전)의 후임자 최고 점수(100점 만점)를 맞힌 개수로 바꾼다.
+// 후임자가 여러 명이면 가장 많이 맞힌 사람 기준. 아직 응시한 후임자가 없으면 null.
+const toSuccessorCorrect = (raw, outcomes) => {
+  const mine = outcomes.filter((o) => o.versionId == null || raw.versionId == null || o.versionId === raw.versionId);
+  if (!mine.length) return null;
+  const best = Math.max(...mine.map((o) => o.bestScore ?? 0));
+  return Math.min(raw.questionCount, Math.round((best * raw.questionCount) / 100));
+};
 
 // 응시 문항 준비 상태. 1회차는 바로 READY. 2·3회차는 서버가 AI로 새 문항을 만드는 동안
 // QUEUED / RUNNING이고, 실패하면 FAILED다.
