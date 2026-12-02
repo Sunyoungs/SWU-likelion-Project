@@ -15,7 +15,8 @@
   font-size: 12px;
 }
 .filled {
-  background: linear-gradient(90deg, var(--blue-6) 0%, var(--blue-4) 100%);
+  /* 투명 테두리 칸까지 그라데이션을 깔아야 양 끝에 반대쪽 색이 반복돼 줄처럼 보이지 않는다 */
+  background: linear-gradient(90deg, var(--blue-6) 0%, var(--blue-4) 100%) border-box;
   color: white;
   border: 1px solid transparent;
 }
