@@ -11,7 +11,7 @@ import { ExtendDeadlineModal, DeleteHandoverModal, SuccessorInviteModal } from '
 import { getLatestInvite, saveInviteCode } from '../utils/inviteCodeStore';
 import arrowDown from '../assets/images/card_arrowDown.svg';
 import Empty from '../assets/images/list_empty.svg';
-import { HANDOVERS_CHANGED, fetchHandovers, completeHandover, extendDeadline, deleteHandover, inviteSuccessor } from '../api/handoverApi';
+import { HANDOVERS_CHANGED, fetchHandovers, completeHandover, extendDeadline, deleteHandover, inviteSuccessor, withSuccessorQuizStatus } from '../api/handoverApi';
 import { ROLE, HANDOVER_STATUS } from '../utils/handoverFormat';
 import { submitErrorMessage } from '../utils/apiError';
 import styles from './HandoverList.module.css';
@@ -202,11 +202,18 @@ function HandoverList() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [inviteTarget, setInviteTarget] = useState(null); // '후임자 초대하기'를 누른 카드
 
+  const loadSeq = useRef(0); // 다시 불러오면 이전 요청의 퀴즈 결과 갱신은 버려요
   const loadHandovers = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setLoading(true);
     setLoadError('');
     try {
-      setHandovers(await fetchHandovers());
+      const list = await fetchHandovers();
+      setHandovers(list);
+      // 전임자 카드: 후임자의 퀴즈 결과로 '미응시 / 미통과 / 통과'를 다시 채워요 (목록은 먼저 보여 주고 뒤이어 갱신)
+      withSuccessorQuizStatus(list)
+        .then((next) => seq === loadSeq.current && setHandovers(next))
+        .catch(() => {});
       // 사이드바(퀴즈·Q&A 메뉴가 갈 인수인계)도 바뀐 목록으로 다시 확인 (삭제·참여 직후)
       window.dispatchEvent(new Event(HANDOVERS_CHANGED));
     } catch {

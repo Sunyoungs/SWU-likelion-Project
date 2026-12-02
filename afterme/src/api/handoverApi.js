@@ -20,6 +20,15 @@ const findParticipant = (raw, role) => {
   return legacy ?? { name: '-', assignedRole: '' };
 };
 
+const withRoleOnPredecessor = (raw) => {
+  const predecessor = findParticipant(raw, 'PREDECESSOR');
+  const successor = findParticipant(raw, 'SUCCESSOR');
+  return {
+    predecessor: { ...predecessor, assignedRole: predecessor.assignedRole || successor.assignedRole || raw.roleName || '' },
+    successor: { ...successor, assignedRole: '' },
+  };
+};
+
 const toScore = (v) => (typeof v === 'number' ? v : v?.score ?? v?.total ?? 0);
 
 export const normalizeHandover = (raw = {}) => ({
@@ -39,8 +48,9 @@ export const normalizeHandover = (raw = {}) => ({
   completedAt: raw.completedAt,
   dDay: raw.dDay,
   overdue: Boolean(raw.overdue),
-  predecessor: findParticipant(raw, 'PREDECESSOR'),
-  successor: findParticipant(raw, 'SUCCESSOR'),
+  // 직책(roleName)은 넘겨주는 자리라 전임자 옆에 보여 줘요.
+  // 서버는 초대할 때 받은 roleName을 후임자 참여자에 저장해서, 후임자 쪽 값은 전임자로 옮기고 후임자는 이름만 보여 줘요.
+  ...withRoleOnPredecessor(raw),
   completenessScore: toScore(raw.completeness ?? raw.completenessScore),
   // ↓ 아래 3개는 현재 명세서 응답에 없음 (백엔드 요청 2-3) → 추가 전까지 기본값
   minCompletenessScore: raw.minimumCompleteness ?? raw.minCompletenessScore ?? 80,
@@ -175,6 +185,32 @@ export const fetchHandovers = async ({ organizationId, status } = {}) => {
         },
       });
   return toList(res).map(normalizeHandover);
+};
+
+// 후임자 퀴즈 결과 → 'NOT_TAKEN' | 'PASSED' | 'FAILED'
+// quizzes: 완성도 근거(evidence.quizzes) [{ userId, versionId, bestScore, passed }] — 응시 기록이 있는 사람만 와요
+const quizStatusOf = (quizzes = []) => {
+  if (quizzes.length === 0) return 'NOT_TAKEN';
+  return quizzes.some((q) => q.passed) ? 'PASSED' : 'FAILED';
+};
+
+// 목록 응답의 quizStatus는 '로그인한 사람의 응시 기록' 기준이라, 전임자 카드는 늘 '미응시'로 와요.
+// 전임자 카드는 완성도 근거(GET /completeness → evidence.quizzes)로 후임자의 응시 결과를 다시 확인해요.
+// 실패하면 서버 값을 그대로 둬요.
+export const withSuccessorQuizStatus = async (handovers) => {
+  if (USE_MOCK) return handovers;
+  return Promise.all(
+    handovers.map(async (h) => {
+      if (h.myRole !== 'PREDECESSOR' || h.status === 'COMPLETED' || h.quizStatus === 'PASSED') return h;
+      try {
+        const res = await axiosClient.get(`/handovers/${h.projectId}/completeness`, { skipErrorAlert: true });
+        const quizzes = res?.evidence?.quizzes;
+        return Array.isArray(quizzes) ? { ...h, quizStatus: quizStatusOf(quizzes) } : h;
+      } catch {
+        return h;
+      }
+    })
+  );
 };
 
 // GET /handovers/{projectId}
@@ -528,8 +564,13 @@ const buildCurrentStage = (completion, completeness) => {
     return { label: '인수인계 완료', done: true };
   }
   const quizzes = completeness?.evidence?.quizzes ?? completion.readiness?.evidence?.quizzes ?? [];
-  const passed = quizzes.some((q) => q.passed);
-  return { label: passed ? '후임자 퀴즈 통과' : '후임자 퀴즈 진행 전', done: passed };
+  const quizStatus = quizStatusOf(quizzes);
+  const label = {
+    PASSED: '후임자 퀴즈 통과',
+    FAILED: '후임자 퀴즈 미통과',
+    NOT_TAKEN: '후임자 퀴즈 진행 전',
+  }[quizStatus];
+  return { label, done: quizStatus === 'PASSED' };
 };
 
 // GET /handovers/{projectId}/completeness (Evaluation) + GET /handovers/{projectId}/completion (Details)

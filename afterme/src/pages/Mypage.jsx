@@ -361,7 +361,7 @@ export default function Mypage() {
                 <p className={styles.accountTitle}>회원 탈퇴</p>
                 <p className={styles.accountDesc}>
                   탈퇴해도 작성한 인수인계서와 Q&amp;A는 동아리(조직) 소유로 남아 전임자가 나가도
-                  후임자는 계속 열람할 수 있어요. 탈퇴한 계정은 복구할 수 없고, 같은 이메일로 다시
+                  후임자는 계속 열람할 수 있어요.<br/>탈퇴한 계정은 복구할 수 없고, 같은 이메일로 다시
                   가입할 수 없어요.
                 </p>
               </div>
