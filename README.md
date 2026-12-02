@@ -1,17 +1,27 @@
-# After.me
+<div align="center">
 
-멋쟁이사자처럼 서울여자대학교 14기 슈멋사 팀 프로젝트 **afterme**의 프론트엔드 저장소입니다.
-전임자의 업무 지식을 AI 인터뷰로 인수인계서로 만들고, 후임자는 문서·Q&A·퀴즈로 익히는 인수인계 서비스입니다.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="afterme/src/assets/images/Main_logo.svg">
+  <img src="afterme/src/assets/images/Login_logo.svg" width="260" alt="After.me">
+</picture>
 
-<!-- 소개 영상: GitHub 웹에서 이 자리에 mp4를 끌어다 놓아 user-attachments 주소를 넣어 주세요 -->
+### 떠난 뒤에도 남는 인수인계, After.me
 
+전임자의 업무 지식을 AI 인터뷰로 인수인계서로 만들고,<br>
+후임자는 문서 · Q&A · 퀴즈로 익히는 인수인계 서비스입니다.
+
+<sub>멋쟁이사자처럼 서울여자대학교 14기 슈멋사 Team.Before · 프론트엔드 저장소</sub>
+
+<br>
+
+[![서비스 바로가기](https://img.shields.io/badge/서비스_바로가기-1371F7?style=for-the-badge&logo=vercel&logoColor=white)](https://after-me-swu.vercel.app)
+[![백엔드 저장소](https://img.shields.io/badge/백엔드_저장소-24292F?style=for-the-badge&logo=github&logoColor=white)](https://github.com/SWU-likelion-BE/SWU-likelion-BE)
+
+</div>
+
+<br>
 
 https://github.com/user-attachments/assets/33184bdd-4a72-40cf-993c-79ff1aa0d8e7
-
-
-
-- 서비스: https://after-me-swu.vercel.app
-- 백엔드 저장소: https://github.com/SWU-likelion-BE/SWU-likelion-BE
 
 <br>
 
@@ -32,6 +42,22 @@ https://github.com/user-attachments/assets/33184bdd-4a72-40cf-993c-79ff1aa0d8e7
 <br>
 
 ## 기술 스택
+
+<div align="center">
+
+![React](https://img.shields.io/badge/React_19-61DAFB?style=flat-square&logo=react&logoColor=black)
+![React Router](https://img.shields.io/badge/React_Router_7-CA4245?style=flat-square&logo=reactrouter&logoColor=white)
+![Axios](https://img.shields.io/badge/Axios-5A29E4?style=flat-square&logo=axios&logoColor=white)
+![CSS Modules](https://img.shields.io/badge/CSS_Modules-000000?style=flat-square&logo=cssmodules&logoColor=white)
+![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
+![Jest](https://img.shields.io/badge/Jest-C21325?style=flat-square&logo=jest&logoColor=white)
+<br>
+![Vercel](https://img.shields.io/badge/Vercel-000000?style=flat-square&logo=vercel&logoColor=white)
+![GitHub](https://img.shields.io/badge/GitHub-181717?style=flat-square&logo=github&logoColor=white)
+![Figma](https://img.shields.io/badge/Figma-F24E1E?style=flat-square&logo=figma&logoColor=white)
+![Notion](https://img.shields.io/badge/Notion-000000?style=flat-square&logo=notion&logoColor=white)
+
+</div>
 
 | 구분 | 사용 기술 |
 | --- | --- |
@@ -129,8 +155,12 @@ npm test           # 테스트 (watch 모드)
 
 ## 팀원
 
+<div align="center">
+
 | <img src="https://avatars.githubusercontent.com/u/128673666?v=4" width="100" alt="Sunyoungs"> | <img src="https://avatars.githubusercontent.com/u/141028608?v=4" width="100" alt="Yellowrinn"> | <img src="https://avatars.githubusercontent.com/u/210483640?v=4" width="100" alt="yudamjung"> | <img src="https://avatars.githubusercontent.com/u/264751621?v=4" width="100" alt="vynziie"> |
 | :---: | :---: | :---: | :---: |
-| 선영 | 예린 | 유담 | 가윤 |
+| **선영** | **예린** | **유담** | **가윤** |
 | [@Sunyoungs](https://github.com/Sunyoungs) | [@Yellowrinn](https://github.com/Yellowrinn) | [@yudamjung](https://github.com/yudamjung) | [@vynziie](https://github.com/vynziie) |
 | Frontend | Frontend | Frontend | Frontend |
+
+</div>
