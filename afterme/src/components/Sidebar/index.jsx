@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { NavLink, matchPath, useLocation } from 'react-router-dom';
+import { NavLink, matchPath, useLocation, useNavigate } from 'react-router-dom';
 import styles from './Sidebar.module.css';
+import ProjectSwitcher from '../ProjectSwitcher';
 import { getUnreadCount, onUnreadCount } from '../../api/notification';
 import { HANDOVERS_CHANGED, fetchHandovers } from '../../api/handoverApi';
 import Arrow1 from '../../assets/images/Main_arrow1.svg';
@@ -85,42 +86,65 @@ const SubMenu = ({ id, isOpen, children }) => (
 
 const Sidebar = () => {
   const { pathname } = useLocation();
+  const navigate = useNavigate();
   const currentGroup = getCurrentGroup(pathname);
   const urlProjectId = getProjectId(pathname);
 
+  // 내가 참여 중인 인수인계 목록 (GET /handovers). 상단 인수인계 선택에 쓰고, 메뉴가 갈 인수인계를 고를 때도 쓴다.
+  // 처음 열 때, 프로젝트 밖 화면(목록·알림 등)으로 올 때, 목록이 바뀌었을 때(HANDOVERS_CHANGED) 다시 불러온다.
+  const [projects, setProjects] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  useEffect(() => {
+    const reload = () => setReloadKey((k) => k + 1);
+    window.addEventListener(HANDOVERS_CHANGED, reload);
+    return () => window.removeEventListener(HANDOVERS_CHANGED, reload);
+  }, []);
+  const refetchKey = urlProjectId ? 'in-project' : pathname;
+  useEffect(() => {
+    let cancelled = false;
+    fetchHandovers()
+      .then((list) => !cancelled && setProjects(list))
+      .catch(() => {}); // 실패하면 이전 값 유지
+    return () => {
+      cancelled = true;
+    };
+  }, [refetchKey, reloadKey]);
+
   // 퀴즈·Q&A 메뉴가 갈 인수인계
   // - URL에 projectId가 있으면 그 값 (그리고 기억해 둠)
-  // - 없으면 GET /handovers(내가 참여 중인 목록)로 확인: 기억한 id가 목록에 있으면 그 값, 아니면 첫 번째
+  // - 없으면 기억한 id가 목록에 있으면 그 값, 아니면 첫 번째
   // - 목록이 비어 있으면 null → 메뉴는 인수인계 목록(/handovers)으로 보낸다 (없는 id로 요청하지 않음)
-  const [lastProjectId, setLastProjectId] = useState(() => urlProjectId ?? null);
+  const [lastProjectId, setLastProjectId] = useState(() => urlProjectId ?? readLastProjectId());
   useEffect(() => {
     if (urlProjectId) {
       setLastProjectId(urlProjectId);
       saveLastProjectId(urlProjectId);
-      return undefined;
+      return;
     }
-    // 목록 화면 등에 올 때마다 다시 확인 (새로 생성·삭제·초대 수락이 반영되도록)
-    // 목록 화면이 삭제·참여 후 목록을 다시 불러오면(HANDOVERS_CHANGED) 그때도 다시 확인
-    let cancelled = false;
-    const refresh = () =>
-      fetchHandovers()
-        .then((list) => {
-          if (cancelled) return;
-          const ids = list.map((h) => h.projectId).filter((id) => id != null).map(String);
-          const remembered = readLastProjectId();
-          const next = ids.includes(remembered) ? remembered : ids[0] ?? null;
-          setLastProjectId(next);
-          saveLastProjectId(next);
-        })
-        .catch(() => {}); // 실패하면 이전 값 유지
-    refresh();
-    window.addEventListener(HANDOVERS_CHANGED, refresh);
-    return () => {
-      cancelled = true;
-      window.removeEventListener(HANDOVERS_CHANGED, refresh);
-    };
-  }, [urlProjectId, pathname]);
+    if (!projects) return;
+    const ids = projects.map((h) => h.projectId).filter((id) => id != null).map(String);
+    const remembered = readLastProjectId();
+    const next = ids.includes(remembered) ? remembered : ids[0] ?? null;
+    setLastProjectId(next);
+    saveLastProjectId(next);
+  }, [urlProjectId, projects]);
   const projectId = urlProjectId ?? lastProjectId;
+
+  // 다른 인수인계를 고르면: 프로젝트 화면 안이면 같은 메뉴(문서·Q&A·퀴즈)로 옮기고,
+  // 목록·알림처럼 프로젝트 밖 화면이면 이동하지 않고 퀴즈·Q&A 메뉴가 갈 곳만 바꾼다.
+  const switchProject = (id) => {
+    setLastProjectId(id);
+    saveLastProjectId(id);
+    if (!urlProjectId) return;
+    const section = pathname.split('/')[3];
+    const target = projects?.find((p) => String(p.projectId) === id);
+    const canSeeStatus = target?.myRoles?.includes('PREDECESSOR');
+    const next =
+      ['documents', 'questions', 'quizzes'].includes(section) || (section === 'status' && canSeeStatus)
+        ? section
+        : 'documents';
+    navigate(`/handovers/${id}/${next}`);
+  };
 
   // 펼침 상태: 현재 경로가 속한 메뉴를 기본으로 열고, 다른 메뉴로 이동하면 그 메뉴를 연다
   const [isHandoverOpen, setIsHandoverOpen] = useState(currentGroup !== 'qna');
@@ -165,6 +189,9 @@ const Sidebar = () => {
 
   return (
     <aside className={styles.sidebar}>
+      {projects?.length > 0 && (
+        <ProjectSwitcher projects={projects} currentId={projectId} onSelect={switchProject} />
+      )}
       <div className={groupClass(isHandoverOpen)}>
         <MenuToggle
           label="인수인계"
