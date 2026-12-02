@@ -130,11 +130,11 @@ const getNames = (projectId) =>
 // withUserId: 내 회원 id(GET /users/me의 id)도 함께 받는다. 답변 작성자(authorId)와 비교할 때 쓴다.
 export async function getMyRole(projectId, { withUserId = false } = {}) {
   if (USE_MOCK) return { role: mockRole, teamName: mockTeamName, ...(withUserId && { userId: mockUserId }) };
-  const [{ role, teamName }, user] = await Promise.all([
+  const [{ role, isSuccessor, teamName }, user] = await Promise.all([
     getProjectInfo(projectId),
     withUserId ? axiosClient.get('/users/me', { skipErrorAlert: true }) : null,
   ]);
-  return { role, teamName, ...(withUserId && { userId: user?.id ?? null }) };
+  return { role, isSuccessor, teamName, ...(withUserId && { userId: user?.id ?? null }) };
 }
 
 // 질문할 수 있는 관련 항목(공개된 인수인계서 섹션) 목록

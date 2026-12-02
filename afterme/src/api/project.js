@@ -17,10 +17,12 @@ export async function getProjectInfo(projectId) {
   const myRoles = raw.myRoles ?? [];
   // 전임자이면서 후임자인 경우는 전임자 화면을 우선한다
   const role = myRoles.includes('PREDECESSOR') ? 'predecessor' : myRoles.includes('SUCCESSOR') ? 'successor' : null;
+  // 후임자 역할도 있는지 (전임자이면서 후임자인 사람도 질문 등록은 할 수 있게)
+  const isSuccessor = myRoles.includes('SUCCESSOR');
   const names = {};
   (raw.participants ?? []).forEach((p) => {
     const key = ROLE[p.role];
     if (key && !names[key]) names[key] = p.name;
   });
-  return { role, teamName: toTeamName(raw), names };
+  return { role, isSuccessor, teamName: toTeamName(raw), names };
 }
