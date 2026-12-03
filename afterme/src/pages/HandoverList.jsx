@@ -218,7 +218,7 @@ function HandoverList() {
     try {
       const list = await fetchHandovers();
       setHandovers(list);
-      // 전임자 카드: 후임자의 퀴즈 결과로 '미응시 / 미통과 / 통과'를 다시 채워요 (목록은 먼저 보여 주고 뒤이어 갱신)
+      // 진행 중 카드: /completeness로 완성도를 다시 채우고, 전임자 카드는 후임자 퀴즈 결과도 반영해요 (목록은 먼저 보여 주고 뒤이어 갱신)
       withSuccessorQuizStatus(list)
         .then((next) => seq === loadSeq.current && setHandovers(next))
         .catch(() => {});
