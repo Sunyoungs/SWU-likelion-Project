@@ -7,12 +7,13 @@
 
 ### 떠난 뒤에도 남는 인수인계, After.me
 
-전임자의 업무 지식을 AI 인터뷰로 인수인계서로 만들고,<br>
-후임자는 문서 · Q&A · 퀴즈로 익히는 인수인계 서비스입니다.
+AI 기반 전임자 인터뷰 및<br>
+후임자 이해도 검증 인수인계 플랫폼
 
 <sub>멋쟁이사자처럼 서울여자대학교 14기 슈멋사 Team.Before · 프론트엔드 저장소</sub>
 
 <br>
+
 
 [![서비스 바로가기](https://img.shields.io/badge/서비스_바로가기-1371F7?style=for-the-badge&logo=vercel&logoColor=white)](https://after-me-swu.vercel.app)
 [![백엔드 저장소](https://img.shields.io/badge/백엔드_저장소-24292F?style=for-the-badge&logo=github&logoColor=white)](https://github.com/SWU-likelion-BE/SWU-likelion-BE)
@@ -21,7 +22,11 @@
 
 <br>
 
-https://github.com/user-attachments/assets/33184bdd-4a72-40cf-993c-79ff1aa0d8e7
+https://github.com/user-attachments/assets/8e31b029-6dad-47a0-8b2f-3b5c0b4eaedf
+
+<img width="1920" height="1080" alt="슈멋사프로젝트" src="https://github.com/user-attachments/assets/fd471c30-0589-40d6-9f43-aec296907a56" />
+
+
 
 <br>
 
