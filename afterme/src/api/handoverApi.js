@@ -201,16 +201,17 @@ const quizStatusOf = (quizzes = []) => {
   return quizzes.some((q) => q.passed) ? 'PASSED' : 'FAILED';
 };
 
-// 전임자 카드(진행 중)는 GET /completeness로 진행 중 완성도와 후임자 퀴즈 결과를 다시 채워요.
+// 진행 중 카드는 GET /completeness로 완성도를 다시 채워요. (전임자·후임자 모두 — 목록 응답에는 완성도가 없어
+// 그대로 두면 후임자 카드만 '0점'으로 보여서 같은 인수인계인데 역할마다 점수가 달라져요)
 // - 완성도: evaluated가 true면 score를 그대로 표시 (0점도 유효한 점수), false면 '산정 대기'
-// - 퀴즈: 목록 응답의 quizStatus는 '로그인한 사람의 응시 기록' 기준이라 전임자 카드는 늘 '미응시'로 와서,
-//         evidence.quizzes(후임자 응시 결과)로 다시 정해요
+// - 퀴즈(전임자 카드만): 목록 응답의 quizStatus는 '로그인한 사람의 응시 기록' 기준이라 전임자 카드는 늘 '미응시'로 와서,
+//         evidence.quizzes(후임자 응시 결과)로 다시 정해요. 후임자 카드는 목록 값(본인 응시 기록)이 맞아요.
 // 실패하면 목록 응답 값을 그대로 둬요.
 export const withSuccessorQuizStatus = async (handovers) => {
   if (USE_MOCK) return handovers;
   return Promise.all(
     handovers.map(async (h) => {
-      if (h.myRole !== 'PREDECESSOR' || h.status === 'COMPLETED') return h;
+      if (h.status === 'COMPLETED') return h;
       try {
         const res = await axiosClient.get(`/handovers/${h.projectId}/completeness`, { skipErrorAlert: true });
         const next = { ...h };
@@ -222,7 +223,9 @@ export const withSuccessorQuizStatus = async (handovers) => {
         }
         if (res?.minimumCompleteness != null) next.minCompletenessScore = res.minimumCompleteness;
         const quizzes = res?.evidence?.quizzes;
-        if (Array.isArray(quizzes) && h.quizStatus !== 'PASSED') next.quizStatus = quizStatusOf(quizzes);
+        if (h.myRole === 'PREDECESSOR' && Array.isArray(quizzes) && h.quizStatus !== 'PASSED') {
+          next.quizStatus = quizStatusOf(quizzes);
+        }
         return next;
       } catch {
         return h;
